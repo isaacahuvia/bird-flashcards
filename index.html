@@ -1197,12 +1197,14 @@ function freeURLs(){ for(const u of objectURLs) URL.revokeObjectURL(u); objectUR
 const msg = (text, link) => { const d = document.createElement("div"); d.className = "msg"; d.textContent = text; if(link && online()){ d.append(document.createElement("br"), document.createElement("br")); const a = document.createElement("a"); a.href = link.href; a.target = "_blank"; a.rel = "noopener"; a.textContent = link.text; d.appendChild(a); } return d; };
 
 /* Usable items for a card: when offline, only the ones saved on this device. */
+/* Downloaded first, always: if any of a bird's photos (or recordings) are saved on this device, only those are used,
+   online or not, so a weak connection never slows a card. Birds with nothing saved use the full online list. */
 async function playable(items){
-  if(online()) return items;
-  if(!canCache) return [];
-  const c = await caches.open(MEDIA_CACHE); const out = [];
-  for(const it of items) if(await c.match(it.src)) out.push(it);
-  return out;
+  if(!canCache) return online() ? items : [];
+  const c = await caches.open(MEDIA_CACHE); const local = [];
+  for(const it of items) if(await c.match(it.src)) local.push(it);
+  if(local.length) return local;
+  return online() ? items : [];
 }
 function setAnswerLine(text, cls, family){
   const v = $("#verdict"); v.textContent = text || ""; v.className = cls || "";
