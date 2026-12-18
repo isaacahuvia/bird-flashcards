@@ -16,7 +16,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
 /* Layout: one narrow column. Unlock once per device, then the deck picker, then a card sized to fill one phone screen
    (photo or recording on top, the four clues under it, then the answer line, choices and one action button). */
@@ -75,6 +75,10 @@ details pre{white-space:pre-wrap;word-break:break-all;font:12px var(--mono);back
 .trip{text-align:left;padding:14px 16px;display:flex;flex-direction:column;gap:2px;border-width:1.5px}
 .trip b{font:700 18px/1.2 var(--display)}
 .trip span{font:12.5px var(--mono);color:var(--ink2)}
+.trips.single{display:block}
+.trip-title{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.trip-title b{font:700 22px/1.2 var(--display)}
+.trip-title span{font:12.5px var(--mono);color:var(--ink2)}
 .trip[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
 .progress{height:6px;background:var(--bar);border-radius:3px;overflow:hidden}
 .progress i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
@@ -238,7 +242,7 @@ button.gold svg{width:18px;height:18px;flex:none}
       <summary>How it works</summary>
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
         <p class="hint">The bird list comes from eBird reports for your trip dates across past years. Photos are iNaturalist featured photos and favorited research-grade photos at least 1000 px wide, without egg, nest or dead-bird photos. Audio is xeno-canto recordings graded A (B only where A is scarce), 3 seconds to 3 minutes, with at most one other bird in the background.</p>
-        <p class="hint"><b>Clues.</b> Range: where on this trip the bird is reported on at least 5% of days (Tr Trinidad, To Tobago; Fo La Fortuna, Mo Monteverde, Do San Gerardo de Dota). How often: Common, reported on 25% or more of days in the area you picked; Uncommon, 10–25%; Rare, under 10%. The deck settings use the same words: each includes every bird down to that level. Habitat and where seen: from the bird's family and its Wikipedia article; they're automatic and can be off for some birds.</p>
+        <p class="hint"><b>Clues.</b> Range: where on this trip the bird is reported on at least 5% of days (To Tortuguero, Fo La Fortuna, Mo Monteverde, Do San Gerardo de Dota). How often: Common, reported on 25% or more of days in the area you picked; Uncommon, 10–25%; Rare, under 10%. The deck settings use the same words: each includes every bird down to that level. Habitat and where seen: from the bird's family and its Wikipedia article; they're automatic and can be off for some birds.</p>
         <p class="hint"><b>Levels.</b> Every bird starts as <b>Familiar</b>, answered by picking from four names that look unlike it. After 2 right in a row, the wrong answers become similar birds (same family where possible). <b>Recognized</b>: 5 right in a row among similar birds, spread over at least 2 days. Recognized birds are then asked by recall: you name the bird yourself, tap Reveal, and mark Got it or Missed it. <b>Known</b> (learned): 5 recalls right in a row over at least 2 days. A miss drops a bird one level. Until a bird is Known it comes back within a few cards and then daily; Known birds come back after 1, 3, 7 and 14 days.</p>
         <p class="hint"><b>Drills.</b> When every Common bird in an area is Known, gold Drills unlock for that area; the icon upgrades when every Uncommon bird, and then every Rare bird, is Known too. Drills go through all your Known birds there in random order, by recall. A miss is a strike; 3 strikes and the bird drops back to Recognized.</p>
         <p class="hint">On a phone, add this page to your home screen and use it from there; the home-screen app keeps its own downloads and progress.</p>
@@ -320,7 +324,8 @@ function span(m0, d0, m1, d1){
 /* Regions: an eBird region code, "@tobago", or a hotspot cluster { country, lat, lng, km, exclude }:
    every eBird hotspot in that country within km of the point (up to 50, busiest first), read together.
    rangeAreas: the areas the Range clue reports, with their short names. */
-const TRIPS = {
+/* Trips no longer offered. Kept for reference; their data is deleted from the device on first start (see archiveTrips). */
+const ARCHIVED_TRIPS = {
   tt: {
     rev:2, label:"Trinidad & Tobago", window:"Dec 14–21", days:span(12,14,12,21), years:range(2018,2025), xcCountry:"Trinidad & Tobago",
     areas:[
@@ -330,21 +335,25 @@ const TRIPS = {
     ],
     clusters:{ trinidad:{ country:"TT", lat:10.45, lng:-61.25, km:50, exclude:"TT-TOB" } },
     rangeAreas:[["trinidad","Tr"],["tobago","To"]]
-  },
+  }
+};
+const TRIPS = {
   cr: {
-    rev:2, label:"Costa Rica", window:"Jan 29–Feb 11", days:span(1,29,2,11), years:range(2019,2026), xcCountry:"Costa Rica",
+    rev:3, label:"Costa Rica", window:"Jan 29–Feb 11", days:span(1,29,2,11), years:range(2019,2026), xcCountry:"Costa Rica",
     areas:[
-      { id:"all", label:"All three areas", regions:["fortuna","monteverde","dota"] },
+      { id:"all", label:"All four areas", regions:["tortuguero","fortuna","monteverde","dota"] },
+      { id:"tortuguero", label:"Tortuguero", regions:["tortuguero"] },
       { id:"fortuna", label:"La Fortuna and Arenal", regions:["fortuna"] },
       { id:"monteverde", label:"Monteverde", regions:["monteverde"] },
       { id:"dota", label:"San Gerardo de Dota", regions:["dota"] }
     ],
     clusters:{
+      tortuguero:{ country:"CR", lat:10.543, lng:-83.504, km:10 },
       fortuna:{ country:"CR", lat:10.471, lng:-84.645, km:12 },
       monteverde:{ country:"CR", lat:10.303, lng:-84.808, km:10 },
       dota:{ country:"CR", lat:9.552, lng:-83.807, km:10 }
     },
-    rangeAreas:[["fortuna","Fo"],["monteverde","Mo"],["dota","Do"]]
+    rangeAreas:[["tortuguero","To"],["fortuna","Fo"],["monteverde","Mo"],["dota","Do"]]
   }
 };
 
@@ -459,6 +468,9 @@ $("#forget").addEventListener("click", () => { LS.del("bf.keys"); S.keys = null;
 /* ---------- deck picker ---------- */
 function renderTrips(){
   $("#trips").innerHTML = "";
+  const ids = Object.keys(TRIPS);
+  $("#trips").classList.toggle("single", ids.length === 1);
+  if(ids.length === 1){ const t = TRIPS[ids[0]]; $("#trips").innerHTML = `<div class="trip-title"><b>${t.label}</b><span>${t.window}</span></div>`; return; }
   for(const [id, t] of Object.entries(TRIPS)){
     const b = document.createElement("button"); b.className = "trip"; b.setAttribute("aria-pressed", String(id === S.trip));
     b.innerHTML = `<b>${t.label}</b><span>${t.window}</span>`;
@@ -532,7 +544,7 @@ $("#famNone").addEventListener("click", () => { LS.set(famKey(), []); renderFami
 async function getJSON(url, tries = 3){
   for(let i = 0; ; i++){
     let r;
-    try{ r = await fetch(url); }
+    try{ r = await fetch(url, { signal: AbortSignal.timeout ? AbortSignal.timeout(12000) : undefined }); }
     catch(e){ if(i < tries-1){ await sleep(800*(i+1)); continue; } const err = new Error("Network error reaching " + new URL(url).host + " (" + e.message + ")"); err.network = true; throw err; }
     if(r.ok) return r.json();
     if((r.status === 429 || r.status >= 500) && i < tries-1){ await sleep((r.status === 429 ? 3000 : 1500) * (i+1)); continue; }
@@ -618,6 +630,7 @@ async function ensureDeck(say = setStatus){
   if(!deck){
     if(!online()) throw new Error("You're offline, and this trip's bird list hasn't been loaded on this device yet.");
     deck = await buildDeck(S.trip, ebirdKey(), say); LS.set("bf.deck."+S.trip, deck);
+    archiveTrips().then(renderOffline).catch(e => diag("archive: " + e.message));
     renderDeckInfo(); renderFamilies();
   }
   return deck;
@@ -786,6 +799,31 @@ async function moveOutOfLocalStorage(){
   if(moved || dropped) diag(`storage: moved ${moved} items to roomy storage, deleted ${dropped} outdated`);
 }
 
+/* ---------- Archived trips ----------
+   Progress and settings go at once. Photos, recordings and lists go once the current trips' bird lists exist, and only
+   for birds that aren't on a current trip (a bird on both keeps its downloads). */
+async function archiveTrips(){
+  for(const t of Object.keys(ARCHIVED_TRIPS)){
+    if(LS.get("bf.trip", null) === t) LS.set("bf.trip", Object.keys(TRIPS)[0]);
+    for(const k of ["srs","counter","fams","area","off3","off2"]) LS.del(`bf.${k}.${t}`);
+    const old = LS.get("bf.deck." + t, null); if(!old) continue;
+    const keep = new Set();
+    for(const tr of Object.keys(TRIPS)){ const d = cachedDeck(tr); if(!d) return; for(const sp of d.species) keep.add(sp.code); }
+    const drop = old.species.filter(sp => !keep.has(sp.code));
+    const urls = new Set();
+    for(const sp of drop) for(const ty of ["photo","audio"]){ const l = await kvGet(`m${MEDIA_VERSION}.${sp.code}|${ty}`); if(Array.isArray(l)) for(const it of l) urls.add(it.src); }
+    if(canCache){
+      const media = await caches.open(MEDIA_CACHE); for(const u of urls) await media.delete(u);
+      const kv = await caches.open(KV);
+      for(const sp of drop) for(const key of [`m${MEDIA_VERSION}.${sp.code}|photo`, `m${MEDIA_VERSION}.${sp.code}|audio`, `w${WIKI_VERSION}.${sp.code}`]){ await kv.delete(kvURL(key)); kvMem.delete(key); }
+    }
+    for(const sp of drop) LS.del("bf.inat." + sp.code);
+    LS.del("bf.deck." + t);
+    diag(`archived ${ARCHIVED_TRIPS[t].label}: removed ${drop.length} birds' files (${urls.size} photos and recordings); kept ${old.species.length - drop.length} birds shared with current trips`);
+    if(cachedSet) for(const u of urls) cachedSet.delete(u);
+  }
+}
+
 /* Photos and recordings you've flagged are never shown again, on any deck. */
 const hiddenMedia = () => new Set(LS.get("bf.hidden", []));
 async function getMedia(sp, type){
@@ -855,7 +893,7 @@ function rangeClue(sp){
   const T = TRIPS[S.trip];
   const inArea = T.rangeAreas.filter(([id]) => pct(sp, id) >= 5);
   if(!inArea.length){ const best = T.rangeAreas.slice().sort((a, b) => pct(sp, b[0]) - pct(sp, a[0]))[0]; return pct(sp, best[0]) > 0 ? best[1] : "—"; }
-  return inArea.map(a => a[1]).join(inArea.length > 2 ? "+" : " + ");
+  return inArea.map(a => a[1]).join(inArea.length > 2 ? "+\u200b" : " + ");
 }
 /* Same cutoffs as the deck settings: Common 25%+, Uncommon 10–25%, Rare under 10% of days. */
 function freqClue(sp){ const p = pct(sp, S.area); return p >= 25 ? "Common" : p >= 10 ? "Uncommon" : "Rare"; }
@@ -1107,9 +1145,12 @@ function cardFormat(sp){
   if(s.tier >= 1) return "recall";
   return s.phase === "hard" ? "hard" : "easy";
 }
-const GAP_CARDS = [3, 6, 15];
+const GAP_CARDS = [4, 8, 20];
 const DAYS = { 3:1, 4:3, 5:7, 6:14 };
-const MAX_LEARNING = 7;
+const MAX_LEARNING = 12;
+/* Share of cards that bring back a bird you've already got going (Familiar or Recognized, waiting for tomorrow) for
+   an extra look, so a sitting shows more birds. Known birds keep their own spacing and aren't used. */
+const REFRESH_SHARE = 0.25;
 const DAY = 864e5;
 function counter(){ return LS.get("bf.counter."+S.trip, 0); }
 function bump(){ const c = counter() + 1; LS.set("bf.counter."+S.trip, c); return c; }
@@ -1121,6 +1162,12 @@ function pickNext(){
   const usable = pool.length ? pool : S.species.filter(sp => !S.noMedia.has(sp.code));
   if(!usable.length) return null;
   const learning = usable.filter(sp => st(sp) && st(sp).box <= 2);
+  const waiting = usable.filter(sp => st(sp) && st(sp).box >= 3 && st(sp).tier < 2 && now < st(sp).due);
+  if(waiting.length && Math.random() < REFRESH_SHARE){
+    const recent = new Set(S.last);
+    const pool = waiting.filter(sp => !recent.has(sp.code));
+    if(pool.length) return pool[Math.floor(Math.random() * pool.length)];
+  }
   const dueLearn = learning.filter(sp => n >= st(sp).gapAt).sort((a, b) => st(a).gapAt - st(b).gapAt);
   if(dueLearn.length) return dueLearn[0];
   const dueRev = usable.filter(sp => st(sp) && st(sp).box >= 3 && now >= st(sp).due).sort((a, b) => st(a).due - st(b).due);
@@ -1565,12 +1612,12 @@ document.addEventListener("keydown", e => {
 /* ---------- start-up ---------- */
 (function init(){
   S.keys = LS.get("bf.keys", null);
-  S.trip = LS.get("bf.trip","tt"); if(!TRIPS[S.trip]) S.trip = "tt";
+  S.trip = LS.get("bf.trip","cr"); if(!TRIPS[S.trip]) S.trip = Object.keys(TRIPS)[0];
   S.area = LS.get("bf.area."+S.trip, "all");
   $("#tier").value = ["0.25","0.10","0.03"].includes(LS.get("bf.tier","0.10")) ? LS.get("bf.tier","0.10") : "0.03";
   $("#mode").value = LS.get("bf.mode","mixed");
   renderTrips(); renderAreas(); renderDeckInfo(); renderFamilies(); renderOffline(); renderDrillButton();
-  moveOutOfLocalStorage().then(() => kvGet("shown")).then(m => { shownMap = Object.assign(m || {}, shownMap); }).then(refreshCachedSet).then(renderOffline);
+  moveOutOfLocalStorage().then(archiveTrips).catch(e => diag("archive: " + e.message)).then(() => kvGet("shown")).then(m => { shownMap = Object.assign(m || {}, shownMap); }).then(refreshCachedSet).then(renderOffline);
   show(S.keys ? "setup" : "lock");
   if("serviceWorker" in navigator && location.protocol === "https:"){
     const hadController = !!navigator.serviceWorker.controller;

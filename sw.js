@@ -1,6 +1,6 @@
 /* Keeps the app itself available offline. Photos and recordings are stored separately by the page
    (cache "bf-media-v1"); this worker leaves that cache alone and never touches API requests. */
-const SHELL = "bf-shell-v16";
+const SHELL = "bf-shell-v17";
 const FONTS = "bf-fonts-v1";
 const SHELL_FILES = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
 
@@ -13,16 +13,26 @@ self.addEventListener("activate", e => {
 self.addEventListener("fetch", e => {
   const req = e.request; if(req.method !== "GET") return;
   const url = new URL(req.url);
-  // App files: network first, always revalidating with the server (so updates arrive at once), cache when offline.
+  // App files: network first so updates arrive at once, but never wait more than 3 seconds. A network that is
+  // connected but has no internet (a plane, a captive portal) can leave a request hanging; then the saved copy is used,
+  // and the network answer, if it comes, still refreshes the saved copy for next time.
   if(url.origin === location.origin){
-    e.respondWith(
-      fetch(req, { cache:"no-cache" }).then(r => { if(r.ok){ const copy = r.clone(); caches.open(SHELL).then(c => c.put(req, copy)); } return r; })
-        .catch(() => caches.match(req, { ignoreSearch:true }).then(r => r || caches.match("index.html")))
-    );
+    const saved = () => caches.match(req, { ignoreSearch:true }).then(r => r || caches.match("index.html"));
+    const net = fetch(req, { cache:"no-cache" }).then(r => { if(r.ok){ const copy = r.clone(); caches.open(SHELL).then(c => c.put(req, copy)); } return r; });
+    e.respondWith(new Promise(resolve => {
+      let done = false;
+      const fallback = () => saved().then(r => { if(done) return; if(r){ done = true; resolve(r); } else net.then(n => { if(!done){ done = true; resolve(n); } }, () => { if(!done){ done = true; resolve(Response.error()); } }); });
+      const timer = setTimeout(fallback, 3000);
+      net.then(r => { if(!done){ done = true; clearTimeout(timer); resolve(r); } }, () => { clearTimeout(timer); fallback(); });
+    }));
+    e.waitUntil(net.catch(() => {}));
     return;
   }
   // Google Fonts: cache first.
   if(url.host === "fonts.googleapis.com" || url.host === "fonts.gstatic.com"){
-    e.respondWith(caches.open(FONTS).then(c => c.match(req).then(hit => hit || fetch(req).then(r => { if(r.ok || r.type === "opaque") c.put(req, r.clone()); return r; }))));
+    e.respondWith(caches.open(FONTS).then(c => c.match(req).then(hit => hit || Promise.race([
+      fetch(req).then(r => { if(r.ok || r.type === "opaque") c.put(req, r.clone()); return r; }),
+      new Promise(res => setTimeout(() => res(Response.error()), 4000))
+    ]))));
   }
 });
