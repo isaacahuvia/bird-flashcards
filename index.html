@@ -484,13 +484,13 @@ function renderAreas(){
   sel.value = TRIPS[S.trip].areas.some(a => a.id === S.area) ? S.area : "all";
 }
 /* A saved bird list is reused only if it was built for the trip's current dates and areas (rev). */
-function cachedDeck(trip = S.trip){ const d = LS.get("bf.deck."+trip, null); return d && d.v === DECK_VERSION && (d.rev || 1) === TRIPS[trip].rev ? d : null; }
+function cachedDeck(trip = S.trip){ const d = LS.get("bf.deck."+trip, null); return d && d.v === DECK_VERSION && (d.rev || 1) === TRIPS[trip].rev && !d.stale ? d : null; }
 function renderDeckInfo(){
   const d = cachedDeck(), el = $("#deckInfo");
   if(!d){ el.textContent = `Start or Download first builds the bird list from ${TRIPS[S.trip].years.length} years of eBird reports for these dates (up to a few minutes) and saves it on this device.`; return; }
   el.textContent = `Bird list saved ${new Date(d.built).toLocaleDateString()} · ${d.species.length} species reported · `;
   const b = document.createElement("button"); b.className = "link"; b.textContent = "Rebuild from eBird";
-  b.addEventListener("click", () => { LS.del("bf.deck."+S.trip); renderDeckInfo(); renderOffline(); setStatus("Press Start to rebuild."); });
+  b.addEventListener("click", () => { if(!confirm("Rebuild the bird list from eBird? It takes a few minutes and needs a good connection. Your progress is kept.")) return; LS.set("bf.deck."+S.trip, Object.assign(d, { stale:true })); renderDeckInfo(); renderOffline(); setStatus("Press Start to rebuild."); });
   el.appendChild(b);
 }
 function readPicker(){
@@ -541,10 +541,12 @@ $("#famAll").addEventListener("click", () => { LS.set(famKey(), null); renderFam
 $("#famNone").addEventListener("click", () => { LS.set(famKey(), []); renderFamilies(); renderOffline(); });
 
 /* ---------- eBird: in-season species ---------- */
+/* AbortSignal.timeout is iOS 16+; older Safari gets the same from a timer. */
+function timeoutSignal(ms){ if(AbortSignal.timeout) return AbortSignal.timeout(ms); const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; }
 async function getJSON(url, tries = 3){
   for(let i = 0; ; i++){
     let r;
-    try{ r = await fetch(url, { signal: AbortSignal.timeout ? AbortSignal.timeout(12000) : undefined }); }
+    try{ r = await fetch(url, { signal: timeoutSignal(12000) }); }
     catch(e){ if(i < tries-1){ await sleep(800*(i+1)); continue; } const err = new Error("Network error reaching " + new URL(url).host + " (" + e.message + ")"); err.network = true; throw err; }
     if(r.ok) return r.json();
     if((r.status === 429 || r.status >= 500) && i < tries-1){ await sleep((r.status === 429 ? 3000 : 1500) * (i+1)); continue; }
@@ -572,7 +574,7 @@ async function resolveRegion(trip, code, key){
 async function buildDeck(trip, key, say = setStatus){
   const T = TRIPS[trip];
   say("Checking eBird…");
-  try{ await getJSON(`${EBIRD}/ref/region/info/TT?key=${encodeURIComponent(key)}`, 1); }
+  try{ await getJSON(`${EBIRD}/ref/region/info/CR?key=${encodeURIComponent(key)}`, 1); }
   catch(e){
     if(e.status === 401 || e.status === 403) throw new Error("eBird did not accept the API key.");
     if(e.network) throw new Error("This page can't reach eBird. Check the connection; if it persists, open the site in Safari or Chrome rather than an in-app preview.");
@@ -628,8 +630,16 @@ async function buildDeck(trip, key, say = setStatus){
 async function ensureDeck(say = setStatus){
   let deck = cachedDeck();
   if(!deck){
-    if(!online()) throw new Error("You're offline, and this trip's bird list hasn't been loaded on this device yet.");
-    deck = await buildDeck(S.trip, ebirdKey(), say); LS.set("bf.deck."+S.trip, deck);
+    /* an older saved list (earlier version of the trip, or one marked for rebuilding) is used if a new one can't be built */
+    const old = LS.get("bf.deck."+S.trip, null), fallback = old && old.v === DECK_VERSION ? old : null;
+    try{
+      if(!online()) throw new Error("You're offline, and this trip's bird list hasn't been loaded on this device yet.");
+      deck = await buildDeck(S.trip, ebirdKey(), say); LS.set("bf.deck."+S.trip, deck);
+    }catch(e){
+      if(!fallback) throw e;
+      diag("bird list not rebuilt (" + e.message + "); using the one saved " + new Date(fallback.built).toLocaleDateString());
+      return fallback;
+    }
     archiveTrips().then(renderOffline).catch(e => diag("archive: " + e.message));
     renderDeckInfo(); renderFamilies();
   }
@@ -657,11 +667,11 @@ $("#start").addEventListener("click", async () => {
     S.drill = false;
     $("#keyhelp").textContent = "1–4: pick · Space: reveal / next · ← missed · → got it · R: replay";
     show("study"); setStatus(""); renderOffline();
-    await nextCard();
+    nextCard();
   }catch(e){ setStatus(e.message, true); }
   finally{ $("#start").disabled = false; }
 });
-$("#btnBack").addEventListener("click", () => { stopAudio(); S.cur = null; S.drill = false; renderDrillButton(); if(S.reloadWhenBack){ location.reload(); return; } show("setup"); renderOffline(); });
+$("#btnBack").addEventListener("click", () => { cardGen++; stopAudio(); S.cur = null; S.drill = false; renderDrillButton(); if(S.reloadWhenBack){ location.reload(); return; } show("setup"); renderOffline(); });
 
 /* ---------- Media ---------- */
 /* Map an eBird species to an iNaturalist taxon id by scientific name, falling back to the English name. */
@@ -826,21 +836,22 @@ async function archiveTrips(){
 
 /* Photos and recordings you've flagged are never shown again, on any deck. */
 const hiddenMedia = () => new Set(LS.get("bf.hidden", []));
-async function getMedia(sp, type){
+async function getMedia(sp, type, noNet){
   const hidden = hiddenMedia();
-  const all = await getMediaAll(sp, type);
+  const all = await getMediaAll(sp, type, noNet);
   const out = all.filter(it => !hidden.has(it.src)); out.incomplete = !!all.incomplete;
   return out;
 }
-async function getMediaAll(sp, type){
+async function getMediaAll(sp, type, noNet){
   const k = `${sp.code}|${type}`;
-  if(S.mediaCache.has(k)) return S.mediaCache.get(k);
+  if(S.mediaCache.has(k)){ const m = S.mediaCache.get(k); if(!noNet || Array.isArray(m)) return m; }
   const lsKey = `m${MEDIA_VERSION}.${k}`;
   const stored = await kvGet(lsKey);
   if(Array.isArray(stored) && stored.length){ S.mediaCache.set(k, stored); return stored; }
   /* An empty result is remembered for 3 days, so a passing network problem doesn't hide a bird for good. */
   if(stored && stored.empty && stored.v === 2 && Date.now() - stored.empty < 3*864e5){ S.mediaCache.set(k, []); return []; }
-  if(!online()) return [];
+  /* no connection: unknown, not "none" (a download must not record this bird as done) */
+  if(!online() || noNet){ const none = []; none.incomplete = true; return none; }
   const p = (type === "photo" ? getPhotos(sp) : getAudio(sp)).then(async list => {
     if(!list.incomplete) await kvSet(lsKey, list.length ? list : { empty:Date.now(), v:2 });
     return list;
@@ -970,6 +981,7 @@ async function shrinkPhoto(blob){
     c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
     if(bmp.close) bmp.close();
     const out = await new Promise(res => c.toBlob(res, "image/jpeg", 0.82));
+    c.width = c.height = 0;   /* iOS frees canvas memory late; without this a long download can hit its canvas limit */
     return out && out.size < blob.size ? out : blob;
   }catch(e){ return blob; }
 }
@@ -1060,14 +1072,14 @@ async function downloadDeck(){
   const todo = missingFor(deck, S.mode).todo;
   const cache = await caches.open(MEDIA_CACHE);
   const rec = offRecord(); const have = { photo:new Set(rec.photo), audio:new Set(rec.audio) };
-  let bytes = rec.bytes || 0, done = 0;
+  let bytes = rec.bytes || 0, done = 0, full = false;
   offAbort = new AbortController(); const signal = offAbort.signal;
   $("#offBar").hidden = false; $("#offStop").hidden = false; renderOffline();
   const bar = $("#offBar i");
   const save = () => LS.set(offKey(), { photo:[...have.photo], audio:[...have.audio], bytes, date:Date.now() });
   const queue = todo.slice();
   async function worker(){
-    while(queue.length && !signal.aborted){
+    while(queue.length && !signal.aborted && online()){
       const { sp, types:need } = queue.shift();
       try{
         await getFacts(sp);
@@ -1081,7 +1093,8 @@ async function downloadDeck(){
             const it = cands[i];
             if(await cache.match(it.src)){ saved++; if(cachedSet) cachedSet.add(it.src); continue; }
             const r = await fetch(it.src, { signal }).catch(() => null);
-            if(!r || !r.ok){ missed++; continue; }
+            if(!r || r.status >= 500 || r.status === 429){ missed++; continue; }   /* worth retrying later */
+            if(!r.ok) continue;                                                    /* gone for good (404 etc.) */
             let blob = await r.blob();
             if(type === "photo") blob = await shrinkPhoto(blob);
             if(blob.size > OFF_MAX_BYTES[type] && cands.length - i - 1 >= want - saved) continue;
@@ -1089,10 +1102,13 @@ async function downloadDeck(){
             bytes += blob.size; saved++; if(cachedSet) cachedSet.add(it.src);
           }
           /* done only if the lookup worked and every file it needed arrived; otherwise it's retried next time */
-          if(!signal.aborted && !found.incomplete && (saved > 0 || !missed)) have[type].add(sp.code);
+          if(!signal.aborted && !found.incomplete && (saved >= want || !missed)) have[type].add(sp.code);
           else if(found.incomplete) diag(`download: ${type} lookup for ${sp.name} failed; will retry`);
         }
-      }catch(e){ if(!signal.aborted) diag(`download ${sp.name}: ${e.message}`); }
+      }catch(e){
+        if(e && e.name === "QuotaExceededError"){ full = true; offAbort.abort(); }
+        if(!full && !signal.aborted) diag(`download ${sp.name}: ${e.message}`);
+      }
       done++;
       bar.style.width = (100 * done / todo.length) + "%";
       $("#offInfo").textContent = `Downloading ${done} of ${todo.length} birds · ${fmtMB(bytes)} saved in all`;
@@ -1101,10 +1117,13 @@ async function downloadDeck(){
   }
   await Promise.all([worker(), worker(), worker()]);
   save();
-  const stopped = signal.aborted;
+  const stopped = signal.aborted, lost = !stopped && queue.length > 0;
   offAbort = null; $("#offBar").hidden = true; $("#offStop").hidden = true; bar.style.width = "0";
   renderDeckInfo(); renderOffline();
-  if(stopped) $("#offInfo").prepend("Stopped; what finished is saved. ");
+  if(full) $("#offInfo").prepend("This phone has no more room for downloads; what finished is saved. ");
+  else if(stopped) $("#offInfo").prepend("Stopped; what finished is saved. ");
+  else if(lost) $("#offInfo").prepend("The connection was lost; what finished is saved. ");
+  if(S.reloadWhenBack && $("#study").hidden) location.reload();
 }
 $("#offGet").addEventListener("click", () => downloadDeck());
 $("#offStop").addEventListener("click", () => { if(offAbort) offAbort.abort(); });
@@ -1118,7 +1137,7 @@ addEventListener("online", () => { $("#offPill").hidden = true; renderOffline();
 addEventListener("offline", () => { $("#offPill").hidden = false; renderOffline(); });
 
 /* ---------- Review scheduling and levels ----------
-   Timing: Leitner-style boxes. Boxes 0–2 are steps measured in cards (a bird returns after ~3, 6, then 15 cards);
+   Timing: Leitner-style boxes. Boxes 0–2 are steps measured in cards (a bird returns after ~4, 8, then 20 cards);
    box 3+ are measured in days (1, 3, 7, 14). Until a bird is Known its box is capped at 3, so it keeps coming back
    daily, and each new stage starts again at box 0.
    Levels (tier): 0 Familiar, 1 Recognized, 2 Known. Stage within Familiar: "easy" multiple choice (unlike birds as
@@ -1173,7 +1192,8 @@ function pickNext(){
   const dueRev = usable.filter(sp => st(sp) && st(sp).box >= 3 && now >= st(sp).due).sort((a, b) => st(a).due - st(b).due);
   if(dueRev.length) return dueRev[0];
   const fresh = usable.filter(sp => !st(sp));
-  if(fresh.length && learning.length < MAX_LEARNING){
+  const inLearning = S.species.filter(sp => st(sp) && st(sp).box <= 2 && !S.noMedia.has(sp.code)).length;
+  if(fresh.length && inLearning < MAX_LEARNING){
     const area = S.area; fresh.sort((a, b) => (b.d[area] || 0) - (a.d[area] || 0));
     return fresh[Math.floor(Math.random() * Math.min(4, fresh.length))];
   }
@@ -1246,12 +1266,25 @@ const msg = (text, link) => { const d = document.createElement("div"); d.classNa
 /* Usable items for a card: when offline, only the ones saved on this device. */
 /* Downloaded first, always: if any of a bird's photos (or recordings) are saved on this device, only those are used,
    online or not, so a weak connection never slows a card. Birds with nothing saved use the full online list. */
-async function playable(items){
-  if(!canCache) return online() ? items : [];
-  const c = await caches.open(MEDIA_CACHE); const local = [];
-  for(const it of items) if(await c.match(it.src)) local.push(it);
+async function playable(items, localOnly){
+  const net = online() && !localOnly;
+  if(!canCache) return net ? items : [];
+  let local;
+  if(cachedSet) local = items.filter(it => cachedSet.has(it.src));   /* the list of stored files, kept in memory */
+  else { const c = await caches.open(MEDIA_CACHE); local = []; for(const it of items) if(await c.match(it.src)) local.push(it); }
   if(local.length) return local;
-  return online() ? items : [];
+  return net ? items : [];
+}
+/* A card waits at most 8 s for a bird's photo or recording list. If the network is that slow (connected but no
+   internet), birds with nothing saved are skipped, without asking the network, for the next 2 minutes. */
+let cardGen = 0, netSlowUntil = 0;
+const netSlow = () => !online() || Date.now() < netSlowUntil;
+async function cardMedia(sp, type){
+  const slow = netSlow();
+  const list = await Promise.race([getMedia(sp, type, slow), sleep(8000).then(() => null)]);
+  if(list) return playable(list, slow);
+  netSlowUntil = Date.now() + 120000; diag("network not answering: using downloaded photos and recordings for 2 minutes");
+  return [];
 }
 function setAnswerLine(text, cls, family){
   const v = $("#verdict"); v.textContent = text || ""; v.className = cls || "";
@@ -1295,25 +1328,29 @@ async function nextCard(){
   $("#offPill").hidden = online();
   $("#stage").replaceChildren(msg("Loading…"));
   let sp, type, items = [], sound = [];
-  for(let tries = 0; tries < 10; tries++){
+  const gen = ++cardGen;
+  /* skipping a bird costs nothing when only saved files are used, so then every bird may be tried */
+  for(let tries = 0; tries < (netSlow() ? S.species.length + 1 : 10); tries++){
     sp = S.drill ? pickDrill() : pickNext();
     if(!sp) break;
     type = chooseType();
-    items = await playable(await getMedia(sp, type));
-    if(!items.length && S.mode === "mixed"){ type = type === "photo" ? "audio" : "photo"; items = await playable(await getMedia(sp, type)); }
+    items = await cardMedia(sp, type);
+    if(gen !== cardGen) return;
+    if(!items.length && S.mode === "mixed"){ type = type === "photo" ? "audio" : "photo"; items = await cardMedia(sp, type); if(gen !== cardGen) return; }
     /* Simultaneous: a photo and a recording together, always. A bird missing either one is skipped. */
-    sound = S.mode === "both" && items.length ? await playable(await getMedia(sp, "audio")) : [];
+    sound = S.mode === "both" && items.length ? await cardMedia(sp, "audio") : [];
+    if(gen !== cardGen) return;
     if(items.length && (S.mode !== "both" || sound.length)) break;
     S.noMedia.add(sp.code);
     diag(`skipped ${sp.name}: no ${online() ? "high-quality" : "downloaded"} ${S.mode === "mixed" ? "photo or audio" : S.mode === "both" ? "photo and recording" : S.mode}`);
   }
   if(!sp || !items.length || (S.mode === "both" && !sound.length)){
-    const m = msg(online()
+    const m = msg(!netSlow()
       ? (S.mode === "both" ? "Couldn't find a bird with both a photo and a recording just now. iNaturalist or xeno-canto may be busy." : "Couldn't find a bird with a photo or recording just now. iNaturalist or xeno-canto may be busy.")
       : "Nothing more in this deck is downloaded for offline use. Go back and download it while online.");
     /* Try again: forget this session's skips and look again */
     const again = document.createElement("button"); again.textContent = "Try again"; again.style.marginTop = "14px";
-    again.addEventListener("click", () => { S.noMedia = new Set(); S.mediaCache = new Map(); nextCard(); });
+    again.addEventListener("click", () => { S.noMedia = new Set(); S.mediaCache = new Map(); netSlowUntil = 0; nextCard(); });
     m.append(document.createElement("br"), again);
     $("#stage").replaceChildren(m);
     renderStats(); return;
@@ -1374,8 +1411,12 @@ function freshestFirst(items){ return shuffle(items.slice()).sort((a, b) => (sho
 function markShown(src){
   shownMap[src] = Date.now();
   const keys = Object.keys(shownMap); if(keys.length > 12000) keys.sort((a, b) => shownMap[a] - shownMap[b]).slice(0, keys.length - 10000).forEach(k => delete shownMap[k]);
-  kvSet("shown", shownMap);
+  /* saved a few seconds later (the record can be large), and at once when the app leaves the screen */
+  clearTimeout(shownTimer); shownTimer = setTimeout(saveShown, 3000);
 }
+let shownTimer = 0;
+function saveShown(){ clearTimeout(shownTimer); shownTimer = 0; kvSet("shown", shownMap); }
+document.addEventListener("visibilitychange", () => { if(document.visibilityState === "hidden" && shownTimer) saveShown(); });
 
 /* Fill the box when that crops little: up to a quarter off the top and bottom, or a tenth off the sides; otherwise show the whole photo. */
 function fitPhoto(img, stage){
@@ -1453,7 +1494,6 @@ function grade(got){
 
 function renderStats(){
   if(S.drill){
-    const left = S.drillQueue ? S.drillQueue.length : 0;
     $("#stats").innerHTML = `<b>${S.species.length}</b> Known birds · <b>${S.session.got}/${S.session.seen}</b> right · <b>${S.drillStrikes || 0}</b> strike${S.drillStrikes === 1 ? "" : "s"}`;
     return;
   }
@@ -1463,8 +1503,8 @@ function renderStats(){
 }
 
 /* ---------- Drills ----------
-   Unlock per area: level 1 when every Common bird there is Known, 2 when every Uncommon bird is, 3 when every bird
-   down to Uncommon is. Drills always cover every Known bird in the area (any frequency, any family), shuffled, by
+   Unlock per area: level 1 when every Common bird there is Known, 2 when every Uncommon bird is, 3 when every Rare bird
+   (every bird down to 3%) is. Drills always cover every Known bird in the area (any frequency, any family), shuffled, by
    recall. A miss is a strike; on the third the bird drops to Recognized and returns to normal review. */
 const DRILL_TIERS = [0.25, 0.10, 0.03];
 const DRILL_ICONS = [
@@ -1524,7 +1564,7 @@ $("#btnDrills").addEventListener("click", async () => {
 
 /* ---------- Report card ----------
    Every bird in the chosen area and tier (all families), grouped by family in taxonomic order, with how often it's
-   reported and how well you know it. Mastery: New (not yet seen), Missed (last answer wrong), Learning, Learned (box 4+). */
+   reported and how well you know it. Level: New, Familiar, Recognized or Known. */
 const MASTERY = [["known","Known"],["recognized","Recognized"],["familiar","Familiar"],["new","New"]];
 const mastery = levelOf;
 function el(tag, cls, text){ const e = document.createElement(tag); if(cls) e.className = cls; if(text != null) e.textContent = text; return e; }
@@ -1626,7 +1666,7 @@ document.addEventListener("keydown", e => {
     let reloaded = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if(!hadController || reloaded) return; reloaded = true;
-      if($("#study").hidden) location.reload(); else S.reloadWhenBack = true;
+      if($("#study").hidden && !offAbort && !$("#start").disabled && !$("#offGet").disabled) location.reload(); else S.reloadWhenBack = true;
     });
   }
   /* Phones keep home-screen apps open for days: check for a new version whenever the app comes back to the screen. */

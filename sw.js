@@ -1,6 +1,6 @@
 /* Keeps the app itself available offline. Photos and recordings are stored separately by the page
    (cache "bf-media-v1"); this worker leaves that cache alone and never touches API requests. */
-const SHELL = "bf-shell-v18";
+const SHELL = "bf-shell-v19";
 const FONTS = "bf-fonts-v1";
 const SHELL_FILES = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
 
@@ -17,15 +17,22 @@ self.addEventListener("fetch", e => {
   // connected but has no internet (a plane, a captive portal) can leave a request hanging; then the saved copy is used,
   // and the network answer, if it comes, still refreshes the saved copy for next time.
   if(url.origin === location.origin){
-    const saved = () => caches.match(req, { ignoreSearch:true }).then(r => r || caches.match("index.html"));
-    const net = fetch(req, { cache:"no-cache" }).then(r => { if(r.ok){ const copy = r.clone(); caches.open(SHELL).then(c => c.put(req, copy)); } return r; });
+    const saved = () => caches.match(req, { ignoreSearch:true }).then(r => r || caches.match("index.html")).catch(() => null);
+    /* a server error (5xx) counts as no answer, so the saved copy is used; the copy is refreshed only from good answers */
+    let stored = null, failed = null;
+    const net = fetch(req, { cache:"no-cache" }).then(r => {
+      if(r.ok){ const copy = r.clone(); stored = caches.open(SHELL).then(c => c.put(req, copy)).catch(() => {}); }
+      else if(r.status >= 500){ failed = r; throw new Error("HTTP " + r.status); }
+      return r;
+    });
     e.respondWith(new Promise(resolve => {
       let done = false;
-      const fallback = () => saved().then(r => { if(done) return; if(r){ done = true; resolve(r); } else net.then(n => { if(!done){ done = true; resolve(n); } }, () => { if(!done){ done = true; resolve(Response.error()); } }); });
+      const finish = r => { if(!done){ done = true; clearTimeout(timer); resolve(r); } };
+      const fallback = () => saved().then(r => { if(r) finish(r); else net.then(finish, () => finish(failed || Response.error())); });
       const timer = setTimeout(fallback, 3000);
-      net.then(r => { if(!done){ done = true; clearTimeout(timer); resolve(r); } }, () => { clearTimeout(timer); fallback(); });
+      net.then(finish, fallback);
     }));
-    e.waitUntil(net.catch(() => {}));
+    e.waitUntil(net.then(() => stored, () => {}));
     return;
   }
   // Google Fonts: cache first.
