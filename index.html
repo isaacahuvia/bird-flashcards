@@ -28,7 +28,7 @@
   --body:"IBM Plex Sans","Segoe UI",system-ui,sans-serif;
   --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
   /* top padding clears the phone's status bar (time, battery) with room to spare */
-  --pad-top:calc(env(safe-area-inset-top, 0px) + 20px); --pad-bottom:max(14px, env(safe-area-inset-bottom));
+  --pad-top:calc(env(safe-area-inset-top, 0px) + 40px); --pad-bottom:max(14px, env(safe-area-inset-bottom));
   --warn:#9A6A12;
   --gold:#A67C1A; --gold-bg:#F4E5B8; --gold-ink:#4A3508; --fam:#9CC9D6;
 }
@@ -39,7 +39,7 @@
 html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:16px/1.5 var(--body);-webkit-text-size-adjust:100%;
   padding:var(--pad-top) max(16px, env(safe-area-inset-right)) var(--pad-bottom) max(16px, env(safe-area-inset-left))}
-body.studying{--pad-top:calc(env(safe-area-inset-top, 0px) + 18px); --pad-bottom:max(10px, env(safe-area-inset-bottom));
+body.studying{--pad-top:calc(env(safe-area-inset-top, 0px) + 36px); --pad-bottom:max(10px, env(safe-area-inset-bottom));
   padding-left:max(12px, env(safe-area-inset-left)); padding-right:max(12px, env(safe-area-inset-right))}
 main{max-width:640px;margin:0 auto}
 label{display:block;font:500 12px var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--ink2);margin-bottom:6px}
