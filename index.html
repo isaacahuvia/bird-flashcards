@@ -1082,10 +1082,12 @@ async function downloadDeck(){
   $("#offBar").hidden = false; $("#offStop").hidden = false; renderOffline();
   const bar = $("#offBar i");
   const save = () => LS.set(offKey(), { photo:[...have.photo], audio:[...have.audio], bytes, date:Date.now() });
-  const queue = todo.slice();
+  /* Files that fail are tried once more at the end. On that second pass a bird counts as done if any of its files
+     arrived (the rest are noted in Diagnostics), so a flaky connection doesn't leave birds "to download" forever. */
+  let queue = todo.slice(), retry = [], lastTry = false, total = todo.length;
   async function worker(){
     while(queue.length && !signal.aborted && online()){
-      const { sp, types:need } = queue.shift();
+      const { sp, types:need } = queue.shift(); const again = [];
       try{
         await getFacts(sp);
         for(const type of need){
@@ -1106,22 +1108,31 @@ async function downloadDeck(){
             await cache.put(it.src, new Response(blob, { headers:{ "Content-Type": blob.type || (type === "photo" ? "image/jpeg" : "audio/mpeg") } }));
             bytes += blob.size; saved++; if(cachedSet) cachedSet.add(it.src);
           }
-          /* done only if the lookup worked and every file it needed arrived; otherwise it's retried next time */
-          if(!signal.aborted && !found.incomplete && (saved >= want || !missed)) have[type].add(sp.code);
-          else if(found.incomplete) diag(`download: ${type} lookup for ${sp.name} failed; will retry`);
+          if(signal.aborted) break;
+          if(found.incomplete){ diag(`download: ${type} lookup for ${sp.name} failed`); if(!lastTry) again.push(type); continue; }
+          if(saved >= want || !missed) have[type].add(sp.code);
+          else if(!lastTry) again.push(type);
+          else if(saved > 0){ have[type].add(sp.code); diag(`download: ${sp.name}: ${saved} ${type === "photo" ? "photos" : "recordings"} saved, ${missed} wouldn't download`); }
+          else diag(`download: ${sp.name}: no ${type === "photo" ? "photos" : "recordings"} would download`);
         }
+        if(again.length) retry.push({ sp, types:again });
       }catch(e){
         if(e && e.name === "QuotaExceededError"){ full = true; offAbort.abort(); }
         if(!full && !signal.aborted) diag(`download ${sp.name}: ${e.message}`);
       }
       done++;
-      bar.style.width = (100 * done / todo.length) + "%";
-      $("#offInfo").textContent = `Downloading ${done} of ${todo.length} birds · ${fmtMB(bytes)} saved in all`;
+      bar.style.width = (100 * done / total) + "%";
+      $("#offInfo").textContent = `${lastTry ? "Retrying" : "Downloading"} ${done} of ${total} birds · ${fmtMB(bytes)} saved in all`;
       if(done % 5 === 0) save();
     }
   }
   keepAwake(true);
   await Promise.all([worker(), worker(), worker()]);
+  if(retry.length && !signal.aborted && online()){
+    save(); await new Promise(r => setTimeout(r, 2000));
+    queue = retry; retry = []; lastTry = true; total = queue.length; done = 0; bar.style.width = "0";
+    await Promise.all([worker(), worker(), worker()]);
+  }
   keepAwake(false);
   save();
   const stopped = signal.aborted, lost = !stopped && queue.length > 0;
