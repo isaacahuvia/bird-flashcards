@@ -1,14 +1,14 @@
 /* Keeps the app itself available offline. Photos and recordings are stored separately by the page
    (cache "bf-media-v1"); this worker leaves that cache alone and never touches API requests. */
-const SHELL = "bf-shell-v19";
-const FONTS = "bf-fonts-v1";
+const SHELL = "bf-shell-v20";
+const FONTS = "bf-fonts-v2";
 const SHELL_FILES = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(SHELL).then(c => c.addAll(SHELL_FILES.map(f => new Request(f, { cache:"no-cache" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith("bf-shell-") && k !== SHELL).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => (k.startsWith("bf-shell-") && k !== SHELL) || (k.startsWith("bf-fonts-") && k !== FONTS)).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 self.addEventListener("fetch", e => {
   const req = e.request; if(req.method !== "GET") return;
@@ -38,7 +38,7 @@ self.addEventListener("fetch", e => {
   // Google Fonts: cache first.
   if(url.host === "fonts.googleapis.com" || url.host === "fonts.gstatic.com"){
     e.respondWith(caches.open(FONTS).then(c => c.match(req).then(hit => hit || Promise.race([
-      fetch(req).then(r => { if(r.ok || r.type === "opaque") c.put(req, r.clone()); return r; }),
+      fetch(req).then(r => { if(r.ok) c.put(req, r.clone()); return r; }),   // only good answers are kept, so a failure is retried next time
       new Promise(res => setTimeout(() => res(Response.error()), 4000))
     ]))));
   }

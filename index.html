@@ -16,7 +16,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" crossorigin media="print" onload="this.media='all'">
 <style>
 /* Layout: one narrow column. Unlock once per device, then the deck picker, then a card sized to fill one phone screen
    (photo or recording on top, the four clues under it, then the answer line, choices and one action button). */
@@ -90,7 +90,8 @@ details pre{white-space:pre-wrap;word-break:break-all;font:12px var(--mono);back
 .iconbtn svg{width:18px;height:18px}
 .where{min-width:0;flex:1;line-height:1.25}
 .where div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#where{font-size:13px;color:var(--ink)}
+.where .where-line{display:flex;align-items:center;gap:8px;overflow:visible}
+#where{font-size:13px;color:var(--ink);min-width:0;flex:0 1 auto}
 #stats{font:12px var(--body);color:var(--ink2);font-variant-numeric:tabular-nums}
 #stats b{color:var(--ink);font-weight:500}
 .offline-pill{font:500 10px var(--mono);text-transform:uppercase;letter-spacing:.06em;border:1px solid var(--rule);border-radius:999px;padding:2px 7px;color:var(--ink2);flex:none}
@@ -98,6 +99,8 @@ details pre{white-space:pre-wrap;word-break:break-all;font:12px var(--mono);back
 .stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .stage img.fill{object-fit:cover}
 .sound{position:absolute;left:0;right:0;bottom:0;padding:18px 10px 8px;background:linear-gradient(transparent, rgba(6,12,16,.75));display:flex;justify-content:center}
+.stage.with-sound img{bottom:52px;height:auto}
+.stage.with-sound .sound{background:var(--stage);padding:8px 10px}
 .sound audio{width:min(100%,420px);height:36px}
 .audio-wrap{display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px;width:100%}
 .audio-wrap audio{width:min(100%,420px)}
@@ -123,6 +126,7 @@ details pre{white-space:pre-wrap;word-break:break-all;font:12px var(--mono);back
 .actions button.flag{flex:none;width:46px;height:46px;padding:0;display:grid;place-items:center;color:var(--ink2)}
 .actions button.flag svg{width:20px;height:20px}
 #btnFlagYes{flex:1.6;white-space:nowrap;font-size:14.5px}
+.actions.three #btnFlagYes,.actions.three #btnFlagSound,.actions.three #btnFlagNo{flex:1;padding:0 6px;white-space:nowrap;font-size:13.5px}
 .keys{font:12px var(--mono);color:var(--ink2);margin:0}
 
 /* families picker */
@@ -258,8 +262,7 @@ button.gold svg{width:18px;height:18px;flex:none}
       <button class="iconbtn" id="btnBack" aria-label="Back to decks" title="Back to decks">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
       </button>
-      <div class="where"><div id="where"></div><div id="stats"></div></div>
-      <span class="offline-pill" id="offPill" hidden>Offline</span>
+      <div class="where"><div class="where-line"><div id="where"></div><span class="offline-pill" id="offPill" hidden>Offline</span></div><div id="stats"></div></div>
     </div>
     <div class="stage" id="stage"></div>
     <div class="clues">
@@ -276,6 +279,7 @@ button.gold svg{width:18px;height:18px;flex:none}
       <button class="miss" id="btnMiss" hidden>Missed it</button>
       <button class="good" id="btnGot" hidden>Got it</button>
       <button class="miss" id="btnFlagYes" hidden>Remove image from deck</button>
+      <button class="miss" id="btnFlagSound" hidden>Remove recording</button>
       <button id="btnFlagNo" hidden>Cancel</button>
       <button class="flag" id="btnFlag" aria-label="Flag this image" title="Flag this image">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h12l-2.5 4.5L17 13H5"/></svg>
@@ -1058,6 +1062,15 @@ function renderOffline(){
   btn.textContent = need.length === 1 && already.length ? (need[0] === "photo" ? "Download photos" : "Download audio")
     : m.todo.length === m.birds ? "Download this deck" : `Download ${m.todo.length} more`;
 }
+/* The screen stays on during a download where the phone allows it (a locked screen pauses the app). */
+let wakeLock = null;
+async function keepAwake(on){
+  try{
+    if(on && "wakeLock" in navigator && !wakeLock){ wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => { wakeLock = null; }); }
+    if(!on && wakeLock){ const w = wakeLock; wakeLock = null; await w.release(); }
+  }catch(e){ wakeLock = null; }
+}
+document.addEventListener("visibilitychange", () => { if(document.visibilityState === "visible" && offAbort) keepAwake(true); });
 async function downloadDeck(){
   readPicker();
   if(!online()){ $("#offInfo").textContent = "Connect to the internet to download."; return; }
@@ -1115,7 +1128,9 @@ async function downloadDeck(){
       if(done % 5 === 0) save();
     }
   }
+  keepAwake(true);
   await Promise.all([worker(), worker(), worker()]);
+  keepAwake(false);
   save();
   const stopped = signal.aborted, lost = !stopped && queue.length > 0;
   offAbort = null; $("#offBar").hidden = true; $("#offStop").hidden = true; bar.style.width = "0";
@@ -1297,19 +1312,24 @@ function setButtons(state){
   $("#btnNext").hidden = state !== "next";
   $("#btnMiss").hidden = $("#btnGot").hidden = state !== "grade";
   $("#btnFlagYes").hidden = $("#btnFlagNo").hidden = state !== "flag";
+  $("#btnFlagSound").hidden = state !== "flag" || !(S.cur && S.cur.soundIt);
   $("#btnFlag").hidden = state === "flag";
 }
 
 /* ---------- Flag: remove the photo (or, on a sound-only card, the recording) from this and every future deck ---------- */
 $("#btnFlag").addEventListener("click", () => {
   if(!S.cur || !S.cur.it) return;
-  $("#btnFlagYes").textContent = S.cur.type === "audio" ? "Remove recording from deck" : "Remove image from deck";
+  const both = !!S.cur.soundIt;
+  $("#btnFlagYes").textContent = S.cur.type === "audio" ? "Remove recording from deck" : both ? "Remove photo" : "Remove image from deck";
+  $(".actions").classList.toggle("three", both);
   setButtons("flag");
 });
 $("#btnFlagNo").addEventListener("click", () => setButtons(S.btnState || "ask"));
-$("#btnFlagYes").addEventListener("click", async () => {
-  const card = S.cur; if(!card || !card.it) return setButtons(S.btnState || "ask");
-  const src = card.it.src;
+$("#btnFlagYes").addEventListener("click", () => flagMedia(S.cur && S.cur.it));
+$("#btnFlagSound").addEventListener("click", () => flagMedia(S.cur && S.cur.soundIt));
+async function flagMedia(item){
+  const card = S.cur; if(!card || !item) return setButtons(S.btnState || "ask");
+  const src = item.src;
   const h = LS.get("bf.hidden", []); if(!h.includes(src)){ h.push(src); LS.set("bf.hidden", h); }
   try{ if(canCache) await (await caches.open(MEDIA_CACHE)).delete(src); if(cachedSet) cachedSet.delete(src); }catch(e){}
   diag("flagged: " + src);
@@ -1317,7 +1337,7 @@ $("#btnFlagYes").addEventListener("click", async () => {
   if(S.cur !== card) return;
   /* a flagged photo or recording ends the card: move on to the next bird, without counting it as an answer */
   stopAudio(); nextCard();
-});
+}
 
 async function nextCard(){
   stopAudio(); freeURLs();
@@ -1326,7 +1346,7 @@ async function nextCard(){
   for(const b of $("#choices").children){ b.disabled = true; }
   for(const id of ["#cRange","#cHab","#cSeen","#cFreq"]) $(id).textContent = "";
   $("#offPill").hidden = online();
-  $("#stage").replaceChildren(msg("Loading…"));
+  $("#stage").replaceChildren(msg("Loading…")); $("#stage").classList.remove("with-sound");
   let sp, type, items = [], sound = [];
   const gen = ++cardGen;
   /* skipping a bird costs nothing when only saved files are used, so then every bird may be tried */
@@ -1343,6 +1363,10 @@ async function nextCard(){
     if(items.length && (S.mode !== "both" || sound.length)) break;
     S.noMedia.add(sp.code);
     diag(`skipped ${sp.name}: no ${online() ? "high-quality" : "downloaded"} ${S.mode === "mixed" ? "photo or audio" : S.mode === "both" ? "photo and recording" : S.mode}`);
+  }
+  if(S.drill && !sp && !S.species.some(sp => tierOf(sp) === 2)){
+    $("#stage").replaceChildren(msg("Drill over: no Known birds are left in it. Missed birds are back in normal review; go back to study them."));
+    renderStats(); return;
   }
   if(!sp || !items.length || (S.mode === "both" && !sound.length)){
     const m = msg(!netSlow()
@@ -1382,10 +1406,15 @@ function renderStage(){
     const local = await cachedURL(it.src); if(local) objectURLs.push(local);
     if(S.cur !== card) return;
     const src = local || it.src;
+    /* one that never finishes loading counts as failed after 10 s, and the next is tried */
+    let settled = false;
+    const failed = why => { if(settled) return; settled = true; clearTimeout(stall); diag(`${type === "photo" ? "photo" : "audio"} ${why}: ${it.src}`); if(S.cur === card && card.it === it) next(); };
+    const loaded = () => { settled = true; clearTimeout(stall); };
+    const stall = setTimeout(() => failed("timed out"), LOAD_TIMEOUT);
     if(type === "photo"){
       const img = new Image(); img.alt = "Bird to identify";
-      img.onerror = () => { diag("photo failed: " + it.src); next(); };
-      img.onload = () => { fitPhoto(img, stage); markShown(it.src); };
+      img.onerror = () => failed("failed");
+      img.onload = () => { loaded(); fitPhoto(img, stage); markShown(it.src); };
       /* mirror half the photos at random, so you learn the bird rather than the picture */
       if(Math.random() < 0.5) img.style.transform = "scaleX(-1)";
       img.src = src;
@@ -1396,8 +1425,8 @@ function renderStage(){
       const wrap = document.createElement("div"); wrap.className = "audio-wrap";
       const lab = document.createElement("div"); lab.className = "audio-label"; lab.textContent = "Listen and identify";
       audioEl = document.createElement("audio"); audioEl.controls = true; audioEl.preload = "auto";
-      audioEl.onerror = () => { diag("audio failed: " + it.src); next(); };
-      audioEl.src = src; audioEl.onloadedmetadata = () => markShown(it.src);
+      audioEl.onerror = () => failed("failed");
+      audioEl.src = src; audioEl.onloadedmetadata = () => { loaded(); markShown(it.src); };
       wrap.append(lab, audioEl); stage.replaceChildren(wrap);
       audioEl.play().catch(() => {});
     }
@@ -1420,30 +1449,35 @@ document.addEventListener("visibilitychange", () => { if(document.visibilityStat
 
 /* Fill the box when that crops little: up to a quarter off the top and bottom, or a tenth off the sides; otherwise show the whole photo. */
 function fitPhoto(img, stage){
-  const box = stage.clientWidth / Math.max(1, stage.clientHeight), pic = img.naturalWidth / Math.max(1, img.naturalHeight);
+  const h = stage.clientHeight - (stage.classList.contains("with-sound") ? 52 : 0);
+  const box = stage.clientWidth / Math.max(1, h), pic = img.naturalWidth / Math.max(1, img.naturalHeight);
   const r = pic / box;
   img.classList.toggle("fill", r < 1 ? 1 - r <= 0.25 : 1 - 1 / r <= 0.10);
 }
-/* A recording laid over the bottom of the photo, trying the bird's recordings in turn until one loads. */
+const LOAD_TIMEOUT = 10000;
+/* A recording in a strip under the photo, trying the bird's recordings in turn until one loads. */
 async function addSound(card, stage){
   const order = freshestFirst(card.sound);
   const bar = document.createElement("div"); bar.className = "sound";
   audioEl = document.createElement("audio"); audioEl.controls = true; audioEl.preload = "auto";
-  bar.append(audioEl); stage.append(bar);
+  bar.append(audioEl); stage.append(bar); stage.classList.add("with-sound");
+  const el = audioEl; let stall = 0;
   const tryNext = async () => {
+    clearTimeout(stall);
     if(S.cur !== card) return;
-    const it = order.shift();
+    const it = order.shift(); card.soundIt = it;
     if(!it){
-      bar.remove();
+      bar.remove(); stage.classList.remove("with-sound");
       /* Simultaneous needs both: if every recording fails, move on rather than leave the photo alone. */
       if(S.mode === "both" && !card.answered){ diag(`no recording would load for ${card.sp.name}; skipping`); S.noMedia.add(card.sp.code); nextCard(); }
       return;
     }
     const local = await cachedURL(it.src); if(local) objectURLs.push(local);
     if(S.cur !== card) return;
-    audioEl.src = local || it.src; audioEl.onloadedmetadata = () => markShown(it.src); audioEl.play().catch(() => {});
+    stall = setTimeout(() => { if(audioEl === el && card.soundIt === it){ diag("audio timed out: " + it.src); tryNext(); } }, LOAD_TIMEOUT);
+    el.src = local || it.src; el.onloadedmetadata = () => { clearTimeout(stall); markShown(it.src); }; el.play().catch(() => {});
   };
-  audioEl.onerror = () => { diag("audio failed: " + audioEl.src); tryNext(); };
+  el.onerror = () => { clearTimeout(stall); diag("audio failed: " + el.src); tryNext(); };
   tryNext();
 }
 
@@ -1499,7 +1533,7 @@ function renderStats(){
   }
   const c = { new:0, familiar:0, recognized:0, known:0 };
   for(const sp of S.species) c[levelOf(st(sp))]++;
-  $("#stats").innerHTML = `Known <b>${c.known}</b>/${S.species.length} · Recognized <b>${c.recognized}</b> · Familiar <b>${c.familiar}</b> · New <b>${c.new}</b>`;
+  $("#stats").innerHTML = `Known <b>${c.known}</b>/${S.species.length} · Rec. <b>${c.recognized}</b> · Fam. <b>${c.familiar}</b> · New <b>${c.new}</b>`;
 }
 
 /* ---------- Drills ----------
