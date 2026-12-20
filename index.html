@@ -107,7 +107,7 @@ details pre{white-space:pre-wrap;word-break:break-all;font:12px var(--mono);back
 .audio-label{font:500 11px var(--mono);text-transform:uppercase;letter-spacing:.08em;color:#9FB2BD}
 .stage .msg{color:#B8C7D0;padding:20px;text-align:center;font-size:14px;max-width:440px}
 .stage .msg a{color:#7CCBE2}
-.clues{flex:none;display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.clues{flex:none;display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .clue{background:var(--panel);border:1px solid var(--rule);border-radius:6px;padding:4px 6px;min-width:0}
 .clue span{display:block;font:500 9.5px var(--mono);text-transform:uppercase;letter-spacing:.04em;color:var(--ink2);white-space:nowrap;overflow:hidden}
 .clue b{display:block;font:500 13px/1.2 var(--body);letter-spacing:-.01em;color:var(--ink);overflow-wrap:normal;word-break:keep-all;min-height:1.2em}
@@ -246,7 +246,7 @@ button.gold svg{width:18px;height:18px;flex:none}
       <summary>How it works</summary>
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
         <p class="hint">The bird list comes from eBird reports for your trip dates across past years. Photos are iNaturalist featured photos and favorited research-grade photos at least 1000 px wide, without egg, nest or dead-bird photos. Audio is xeno-canto recordings graded A (B only where A is scarce), 3 seconds to 3 minutes, with at most one other bird in the background.</p>
-        <p class="hint"><b>Clues.</b> Range: where on this trip the bird is reported on at least 5% of days (To Tortuguero, Fo La Fortuna, Mo Monteverde, Do San Gerardo de Dota). How often: Common, reported on 25% or more of days in the area you picked; Uncommon, 10–25%; Rare, under 10%. The deck settings use the same words: each includes every bird down to that level. Habitat and where seen: from the bird's family and its Wikipedia article; they're automatic and can be off for some birds.</p>
+        <p class="hint"><b>Clues.</b> How often: Common, reported on 25% or more of days in the area you picked; Uncommon, 10–25%; Rare, under 10%. The deck settings use the same words: each includes every bird down to that level. Habitat and where seen: from the bird's family and its Wikipedia article; they're automatic and can be off for some birds.</p>
         <p class="hint"><b>Levels.</b> Every bird starts as <b>Familiar</b>, answered by picking from four names that look unlike it. After 2 right in a row, the wrong answers become similar birds (same family where possible). <b>Recognized</b>: 5 right in a row among similar birds, spread over at least 2 days. Recognized birds are then asked by recall: you name the bird yourself, tap Reveal, and mark Got it or Missed it. <b>Known</b> (learned): 5 recalls right in a row over at least 2 days. A miss drops a bird one level. Until a bird is Known it comes back within a few cards and then daily; Known birds come back after 1, 3, 7 and 14 days.</p>
         <p class="hint"><b>Drills.</b> When every Common bird in an area is Known, gold Drills unlock for that area; the icon upgrades when every Uncommon bird, and then every Rare bird, is Known too. Drills go through all your Known birds there in random order, by recall. A miss is a strike; 3 strikes and the bird drops back to Recognized.</p>
         <p class="hint">On a phone, add this page to your home screen and use it from there; the home-screen app keeps its own downloads and progress.</p>
@@ -266,7 +266,6 @@ button.gold svg{width:18px;height:18px;flex:none}
     </div>
     <div class="stage" id="stage"></div>
     <div class="clues">
-      <div class="clue"><span>Range</span><b id="cRange"></b></div>
       <div class="clue"><span>Habitat</span><b id="cHab"></b></div>
       <div class="clue"><span>Seen</span><b id="cSeen"></b></div>
       <div class="clue"><span>How often</span><b id="cFreq"></b></div>
@@ -327,7 +326,7 @@ function span(m0, d0, m1, d1){
 }
 /* Regions: an eBird region code, "@tobago", or a hotspot cluster { country, lat, lng, km, exclude }:
    every eBird hotspot in that country within km of the point (up to 50, busiest first), read together.
-   rangeAreas: the areas the Range clue reports, with their short names. */
+   rangeAreas: short names for the areas (used by an earlier Range clue, since removed). */
 /* Trips no longer offered. Kept for reference; their data is deleted from the device on first start (see archiveTrips). */
 const ARCHIVED_TRIPS = {
   tt: {
@@ -904,12 +903,6 @@ async function getFacts(sp){
 
 /* ---------- Clues ---------- */
 function pct(sp, area){ const t = S.deck.totals[area] || 0; return t ? 100 * (sp.d[area] || 0) / t : 0; }
-function rangeClue(sp){
-  const T = TRIPS[S.trip];
-  const inArea = T.rangeAreas.filter(([id]) => pct(sp, id) >= 5);
-  if(!inArea.length){ const best = T.rangeAreas.slice().sort((a, b) => pct(sp, b[0]) - pct(sp, a[0]))[0]; return pct(sp, best[0]) > 0 ? best[1] : "—"; }
-  return inArea.map(a => a[1]).join(inArea.length > 2 ? "+\u200b" : " + ");
-}
 /* Same cutoffs as the deck settings: Common 25%+, Uncommon 10–25%, Rare under 10% of days. */
 function freqClue(sp){ const p = pct(sp, S.area); return p >= 25 ? "Common" : p >= 10 ? "Uncommon" : "Rare"; }
 function earliest(text, words){
@@ -942,7 +935,6 @@ function seenClue(sp, f){
 const cap = s => s && s !== "—" ? s[0].toUpperCase() + s.slice(1) : s;
 async function renderClues(card){
   const { sp } = card;
-  $("#cRange").textContent = rangeClue(sp);
   $("#cFreq").textContent = freqClue(sp);
   const fam = FAMILY[sp.fam] || [];
   $("#cHab").textContent = cap(fam[0] || "…"); $("#cSeen").textContent = cap(fam[1] || "…");
@@ -1344,7 +1336,7 @@ async function nextCard(){
   S.cur = null;
   setAnswerLine(""); setButtons("ask"); $("#btnReveal").disabled = true;
   for(const b of $("#choices").children){ b.disabled = true; }
-  for(const id of ["#cRange","#cHab","#cSeen","#cFreq"]) $(id).textContent = "";
+  for(const id of ["#cHab","#cSeen","#cFreq"]) $(id).textContent = "";
   $("#offPill").hidden = online();
   $("#stage").replaceChildren(msg("Loading…")); $("#stage").classList.remove("with-sound");
   let sp, type, items = [], sound = [];

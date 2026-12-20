@@ -5,7 +5,7 @@ Flashcards for learning the birds of a trip: Costa Rica (Jan 29–Feb 11: Tortug
 - **Bird list:** eBird reports for the trip dates across past years, with how often each bird is reported. Each Costa Rica area uses every eBird hotspot within 10–12 km of the town.
 - **Photos:** iNaturalist featured photos and favorited research-grade photos, at least 1000 px.
 - **Audio:** xeno-canto recordings graded A (B where A is scarce), 3 s to 3 min, at most one other bird in the background.
-- **Range, habitat and behavior:** sentences from each bird's Wikipedia article.
+- **Habitat and behavior:** sentences from each bird's Wikipedia article.
 - **Review:** Leitner-style spaced repetition; missed birds come back within a few cards. Up to 15 birds are in learning at once, and about one card in four brings back a Familiar or Recognized bird from an earlier day for an extra look.
 - **No internet:** the app opens from its saved copy if the network doesn't answer within 3 seconds (planes, captive portals), and lookups give up after 12 seconds, so downloaded decks work without a real connection.
 - **Offline:** decks can be downloaded to the device; the app works as a home-screen web app.
