@@ -8,6 +8,7 @@ Flashcards for learning the birds of a trip: Costa Rica (Jan 29–Feb 11: Tortug
 - **Habitat and behavior:** sentences from each bird's Wikipedia article.
 - **Review:** Leitner-style spaced repetition; missed birds come back within a few cards. Up to 15 birds are in learning at once, and about one card in four brings back a Familiar or Recognized bird from an earlier day for an extra look.
 - **No internet:** the app opens from its saved copy if the network doesn't answer within 3 seconds (planes, captive portals), and lookups give up after 12 seconds, so downloaded decks work without a real connection.
-- **Offline:** decks can be downloaded to the device; the app works as a home-screen web app.
+- **Offline:** decks can be downloaded to the device; the app works as a home-screen web app. A download settles every bird in one run: files or lookups that fail get a second try at the end, and birds still short after that are listed in the menu with a Try again button (details in Diagnostics, which starts with the app version).
+- **Recording relay:** xeno-canto lets the app play recordings but not save them (no CORS headers on downloads), so downloads go through a small Cloudflare Worker, `relay/xc-relay.js`, deployed at `bird-relay.isaacahuvia.workers.dev` (`XC_RELAY` in index.html). It answers only this app's site, only for `/xc/<recording number>`.
 
 The API keys are stored in `index.html` encrypted with a password (PBKDF2-SHA256, 600,000 iterations, AES-GCM) and are decrypted once per device.

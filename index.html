@@ -238,6 +238,7 @@ button.gold svg{width:18px;height:18px;flex:none}
       <div class="row">
         <button id="offGet">Download this deck</button>
         <button id="offStop" hidden>Stop</button>
+        <button id="offRetry" hidden>Try again</button>
         <button class="link" id="offDel" hidden>Remove downloads</button>
       </div>
     </div>
@@ -253,7 +254,7 @@ button.gold svg{width:18px;height:18px;flex:none}
         <p class="hint"><button class="link" id="forget">Lock this device</button> (removes the saved keys; you'll need the password again).</p>
       </div>
     </details>
-    <details id="diag"><summary>Diagnostics</summary><pre id="diagText"></pre></details>
+    <details id="diag"><summary>Diagnostics</summary><pre id="diagText">App v24, Dec 20</pre></details>
   </section>
 
   <!-- Study: one screen -->
@@ -438,7 +439,9 @@ const FIXED_HABITAT = new Set(["Kingfishers","Ducks, Geese, and Waterfowl","Greb
 
 const S = { trip:"tt", area:"all", mode:"mixed", style:"choice", tier:0.1, deck:null, species:[], srs:{}, cur:null, mediaCache:new Map(), noMedia:new Set(), session:{seen:0,got:0}, log:[], keys:null, last:[] };
 
-function diag(line){ S.log.push(line); if(S.log.length > 80) S.log.shift(); $("#diagText").textContent = S.log.join("\n"); }
+/* Shown first in Diagnostics, so it's clear which version is running; bumped with the service worker's version. */
+const BUILD = "v24, Dec 20";
+function diag(line){ S.log.push(line); if(S.log.length > 120) S.log.shift(); $("#diagText").textContent = "App " + BUILD + "\n" + S.log.join("\n"); }
 function setStatus(t, bad){ const el = $("#status"); el.textContent = t; el.className = "status" + (bad ? " err" : ""); }
 const ebirdKey = () => (S.keys && S.keys.ebird) || "";
 const xcKey = () => (S.keys && S.keys.xc) || "";
@@ -477,7 +480,7 @@ function renderTrips(){
   for(const [id, t] of Object.entries(TRIPS)){
     const b = document.createElement("button"); b.className = "trip"; b.setAttribute("aria-pressed", String(id === S.trip));
     b.innerHTML = `<b>${t.label}</b><span>${t.window}</span>`;
-    b.addEventListener("click", () => { S.trip = id; S.area = LS.get("bf.area."+id, "all"); LS.set("bf.trip", id); renderTrips(); renderAreas(); renderDeckInfo(); renderFamilies(); renderOffline(); renderDrillButton(); });
+    b.addEventListener("click", () => { S.trip = id; S.area = LS.get("bf.area."+id, "all"); LS.set("bf.trip", id); offNote = ""; renderTrips(); renderAreas(); renderDeckInfo(); renderFamilies(); renderOffline(); renderDrillButton(); });
     $("#trips").appendChild(b);
   }
 }
@@ -488,6 +491,8 @@ function renderAreas(){
 }
 /* A saved bird list is reused only if it was built for the trip's current dates and areas (rev). */
 function cachedDeck(trip = S.trip){ const d = LS.get("bf.deck."+trip, null); return d && d.v === DECK_VERSION && (d.rev || 1) === TRIPS[trip].rev && !d.stale ? d : null; }
+/* any saved list for this trip, even one due for a rebuild: what the menu shows and downloads count against */
+function anyDeck(trip = S.trip){ const d = LS.get("bf.deck."+trip, null); return d && d.v === DECK_VERSION ? d : null; }
 function renderDeckInfo(){
   const d = cachedDeck(), el = $("#deckInfo");
   if(!d){ el.textContent = `Start or Download first builds the bird list from ${TRIPS[S.trip].years.length} years of eBird reports for these dates (up to a few minutes) and saves it on this device.`; return; }
@@ -515,7 +520,7 @@ function familiesIn(birds){
   return [...m.values()].sort((a, b) => a.ord - b.ord);
 }
 function renderFamilies(){
-  const deck = cachedDeck(), list = $("#famList"), sum = $("#famSum");
+  const deck = anyDeck(), list = $("#famList"), sum = $("#famSum");
   list.replaceChildren();
   if(!deck){ sum.textContent = "All families"; const p = document.createElement("p"); p.className = "hint"; p.textContent = "Families can be chosen once the bird list is built (Start or Download)."; list.append(p); return; }
   const fams = familiesIn(poolFor(deck)); const chosen = chosenFams();
@@ -544,16 +549,39 @@ $("#famAll").addEventListener("click", () => { LS.set(famKey(), null); renderFam
 $("#famNone").addEventListener("click", () => { LS.set(famKey(), []); renderFamilies(); renderOffline(); });
 
 /* ---------- eBird: in-season species ---------- */
-/* AbortSignal.timeout is iOS 16+; older Safari gets the same from a timer. */
-function timeoutSignal(ms){ if(AbortSignal.timeout) return AbortSignal.timeout(ms); const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; }
+/* During a download, requests to iNaturalist and xeno-canto are spaced out (three workers would otherwise exceed
+   iNaturalist's ~100 requests a minute and get refused); a refusal (429) waits 10 s, then 20 s. */
+const PACE = { "api.inaturalist.org":700, "xeno-canto.org":500 };
+const gates = {};
+function paced(host){
+  const gap = offAbort ? PACE[host] : 0; if(!gap) return Promise.resolve();
+  const g = gates[host] || (gates[host] = { next:0 }); const now = Date.now(), at = Math.max(now, g.next);
+  g.next = at + gap; return nap(at - now, offAbort.signal);
+}
 async function getJSON(url, tries = 3){
+  const host = new URL(url).host;
+  /* during a download, Stop ends a lookup at once (no waiting out timeouts or retries) */
+  const stop = offAbort ? offAbort.signal : null;
+  const stopped = () => { const e = new Error("Stopped"); e.stopped = true; return e; };
+  const wait = ms => stop ? nap(ms, stop) : sleep(ms);
   for(let i = 0; ; i++){
+    if(stop && stop.aborted) throw stopped();
     let r;
-    try{ r = await fetch(url, { signal: timeoutSignal(12000) }); }
-    catch(e){ if(i < tries-1){ await sleep(800*(i+1)); continue; } const err = new Error("Network error reaching " + new URL(url).host + " (" + e.message + ")"); err.network = true; throw err; }
+    await paced(host);
+    if(stop && stop.aborted) throw stopped();
+    const c = new AbortController(), end = () => c.abort();
+    const t = setTimeout(end, stop ? 30000 : 12000);   /* a download can wait longer than a card */
+    if(stop) stop.addEventListener("abort", end);
+    try{ r = await fetch(url, { signal:c.signal }); }
+    catch(e){
+      if(stop && stop.aborted) throw stopped();
+      if(i < tries-1){ await wait(800*(i+1)); continue; }
+      const err = new Error("Network error reaching " + host + " (" + e.message + ")"); err.network = true; throw err;
+    }
+    finally{ clearTimeout(t); if(stop) stop.removeEventListener("abort", end); }
     if(r.ok) return r.json();
-    if((r.status === 429 || r.status >= 500) && i < tries-1){ await sleep((r.status === 429 ? 3000 : 1500) * (i+1)); continue; }
-    const err = new Error("HTTP " + r.status + " from " + new URL(url).host); err.status = r.status; throw err;
+    if((r.status === 429 || r.status >= 500) && i < tries-1){ await wait((r.status === 429 ? 10000 : 1500) * (i+1)); continue; }
+    const err = new Error("HTTP " + r.status + " from " + host); err.status = r.status; throw err;
   }
 }
 /* Returns { path, r }: the region in the URL path and, for hotspot clusters, the hotspot list for the r= parameter. */
@@ -577,7 +605,7 @@ async function resolveRegion(trip, code, key){
 async function buildDeck(trip, key, say = setStatus){
   const T = TRIPS[trip];
   say("Checking eBird…");
-  try{ await getJSON(`${EBIRD}/ref/region/info/CR?key=${encodeURIComponent(key)}`, 1); }
+  try{ await getJSON(`${EBIRD}/ref/region/info/CR?key=${encodeURIComponent(key)}`); }
   catch(e){
     if(e.status === 401 || e.status === 403) throw new Error("eBird did not accept the API key.");
     if(e.network) throw new Error("This page can't reach eBird. Check the connection; if it persists, open the site in Safari or Chrome rather than an in-app preview.");
@@ -727,7 +755,7 @@ async function getPhotos(sp){
   /* little-photographed birds: top up with other research-grade photos (still large, live birds) so there's variety */
   for(const ob of faved){ if(out.length >= 12) break; if((ob.faves_count || 0) < 1 && liveBird(ob)) add(ob.photos && ob.photos[0], `https://www.inaturalist.org/observations/${ob.id}`, "other"); }
   const list = out.slice(0, 40);
-  if(failed && !list.length) list.incomplete = true;
+  if(failed) list.incomplete = true;   /* some part failed: use what came back, but don't keep it as the bird's list */
   return list;
 }
 
@@ -750,9 +778,9 @@ async function getAudio(sp){
   try{
     for(const grade of ["A", "B"]){
       let got = (await xcSearch(`gen:${gen} sp:${epi} q:${grade}`)).filter(usable);
-      if(!got.length && grade === "A") got = (await xcSearch(`en:"=${sp.name}" q:${grade}`)).filter(usable);
+      if(!got.length && grade === "A") got = (await xcSearch(`en:"=${sp.name}" q:${grade}`).catch(e => { failed = true; diag(`xeno-canto ${sp.name} (by name): ${e.message}`); return []; })).filter(usable);
       got.sort((a, b) => rank(a) - rank(b));
-      diag(`xeno-canto: ${got.length} usable grade ${grade} for ${sp.name}`);
+      if(!offAbort) diag(`xeno-canto: ${got.length} usable grade ${grade} for ${sp.name}`);
       recs = recs.concat(got);
       if(recs.length >= 3) break;
     }
@@ -760,7 +788,7 @@ async function getAudio(sp){
   const songs = recs.filter(r => /song/i.test(r.type)), calls = recs.filter(r => !/song/i.test(r.type));
   const mixed = []; while(mixed.length < 10 && (songs.length || calls.length)){ if(songs.length) mixed.push(songs.shift()); if(calls.length && mixed.length < 10) mixed.push(calls.shift()); }
   const out = mixed.map(r => ({ src:r.file, secs:secs(r.length), link:r.url || `https://xeno-canto.org/${r.id}` }));
-  if(failed && !out.length) out.incomplete = true;   /* lookup failed: try again later rather than remember "none" */
+  if(failed) out.incomplete = true;   /* lookup failed (in part): try again later rather than keep a short list */
   return out;
 }
 
@@ -951,6 +979,10 @@ async function cachedURL(src){
   try{ const c = await caches.open(MEDIA_CACHE); const r = await c.match(src); if(!r) return null; return URL.createObjectURL(await r.blob()); }catch(e){ return null; }
 }
 /* Only items whose files can be stored (iNaturalist open-data photos and xeno-canto audio both allow it). */
+/* xeno-canto lets the app play its recordings but not save them, so downloads go through a small relay (a Cloudflare
+   Worker; code in relay/xc-relay.js) that hands each recording back with permission to save it. Empty: no relay. */
+const XC_RELAY = "https://bird-relay.isaacahuvia.workers.dev";
+function viaRelay(src){ const m = XC_RELAY && src.match(/^https:\/\/xeno-canto\.org\/(\d{1,9})\/download/); return m ? `${XC_RELAY.replace(/\/$/, "")}/xc/${m[1]}` : src; }
 const storable = it => /inaturalist-open-data\.s3\.amazonaws\.com|xeno-canto\.org/.test(it.src);
 const OFF_PHOTOS = 15, OFF_AUDIO = 5;
 const OFF_MAX_BYTES = { photo:1.5e6, audio:2.5e6 };
@@ -987,8 +1019,12 @@ async function shrinkPhoto(blob){
    no longer counts, and birds are checked against what's actually stored. The running size total carries over. */
 const OFF_RECORD = "bf.off3.";
 function offKey(trip = S.trip){ return OFF_RECORD + trip; }
+function setOffRecord(rec, trip = S.trip){ rec.date = Date.now(); offMem[trip] = rec; LS.set(offKey(trip), rec); kvSet("off." + trip, rec).catch(() => {}); }
+const offMem = {};
 function offRecord(trip = S.trip){
-  const r = LS.get(offKey(trip), null); if(r) return r;
+  const a = LS.get(offKey(trip), null), b = offMem[trip] || kvMem.get("off." + trip) || null;
+  const r = a && b ? (b.date > a.date ? b : a) : a || b;
+  if(r) return JSON.parse(JSON.stringify(r));
   const old = LS.get("bf.off2." + trip, null);
   return { photo:[], audio:[], bytes:(old && old.bytes) || 0, date:0 };
 }
@@ -998,7 +1034,7 @@ function wantedTypes(mode){ return mode === "mixed" || mode === "both" ? ["photo
 let cachedSet = null;
 function refreshCachedSet(){
   if(!canCache) return Promise.resolve();
-  return kvLoadAll(`m${MEDIA_VERSION}.`).then(() => caches.open(MEDIA_CACHE)).then(c => c.keys()).then(ks => { cachedSet = new Set(ks.map(r => r.url)); }).catch(() => {});
+  return kvLoadAll(`m${MEDIA_VERSION}.`).then(() => kvGet("off." + S.trip)).then(() => caches.open(MEDIA_CACHE)).then(c => c.keys()).then(ks => { cachedSet = new Set(ks.map(r => r.url)); }).catch(() => {});
 }
 /* A bird's photos (or audio) count as downloaded if the record says so, or if enough of its known files are already stored. */
 function hasType(sp, type, have){
@@ -1029,12 +1065,13 @@ function renderOffline(){
   const info = $("#offInfo"), btn = $("#offGet"), rec = offRecord();
   const mode = $("#mode").value;
   const has = rec.photo.length || rec.audio.length;
-  $("#offDel").hidden = !has || !!offAbort;
+  $("#offDel").hidden = !has || !!offAbort || dlBusy;
+  $("#offRetry").hidden = true;
   if(!canCache){ info.textContent = "This browser can't store files for offline use."; btn.hidden = true; return; }
-  if(offAbort){ btn.hidden = true; return; }
-  const deck = cachedDeck();
+  if(offAbort || dlBusy){ btn.hidden = true; return; }
+  const deck = anyDeck();
   if(!deck){
-    info.textContent = "Saves photos, audio and clues for the birds selected above, about 5 MB per bird. The bird list is built first. Use Wi-Fi.";
+    info.textContent = offNote + "Saves photos, audio and clues for the birds selected above, about 5 MB per bird. The bird list is built first. Use Wi-Fi.";
     btn.hidden = false; btn.textContent = "Download this deck"; btn.disabled = !online(); return;
   }
   const m = missingFor(deck, mode);
@@ -1042,17 +1079,35 @@ function renderOffline(){
   const savedTxt = has ? ` ${fmtMB(rec.bytes)} saved on this device.` : "";
   if(!m.todo.length){
     info.innerHTML = ""; const d = document.createElement("span"); d.className = "done"; d.textContent = m.birds === 1 ? "✓ Downloaded: the 1 bird in this deck." : `✓ Downloaded: all ${m.birds} birds in this deck.`;
-    info.append(d, savedTxt); btn.hidden = true; return;
+    info.append(d, savedTxt);
+    /* birds a download had to give up on: say so, and offer another try rather than asking again forever */
+    const short = shortFor(deck, mode);
+    if(short.n){
+      const parts = wantedTypes(mode).filter(t => short[t]).map(t => `${t === "photo" ? "photos" : "recordings"} for ${short[t]} bird${short[t] === 1 ? "" : "s"}`);
+      const refusing = LS.get("bf.refused", []);
+      info.append(refusing.some(h => /xeno-canto/.test(h)) && short.audio
+        ? ` Recordings couldn't be saved: xeno-canto refused the downloads. They still play when you're online.` + (short.photo ? ` Photos for ${short.photo} bird${short.photo === 1 ? "" : "s"} couldn't be saved either.` : "")
+        : ` Couldn't save ${parts.join(" or ")} (the connection or the site refused); those birds use what was saved.`);
+      $("#offRetry").hidden = false; $("#offRetry").disabled = !online();
+    }
+    btn.hidden = true; return;
   }
   const est = wantedTypes(mode).reduce((n, t) => n + m[t] * PER_BIRD[t], 0);
   const parts = wantedTypes(mode).filter(t => m[t]).map(t => `${t === "photo" ? "photos" : "audio"} for ${m[t]} bird${m[t] === 1 ? "" : "s"}`);
   const already = wantedTypes(mode).filter(t => !m[t]).map(t => t === "photo" ? "Photos" : "Audio");
-  info.textContent = (m.todo.length === m.birds && !already.length ? `This deck: ${m.birds} birds, about ${fmtMB(est)}. Use Wi-Fi.`
+  info.textContent = offNote + (m.todo.length === m.birds && !already.length ? `This deck: ${m.birds} birds, about ${fmtMB(est)}. Use Wi-Fi.`
     : `Still to download: ${parts.join(" and ")}, about ${fmtMB(est)}.` + (already.length ? ` ${already.join(" and ")} already saved.` : "")) + savedTxt;
   btn.hidden = false; btn.disabled = !online();
   const need = wantedTypes(mode).filter(t => m[t]);
   btn.textContent = need.length === 1 && already.length ? (need[0] === "photo" ? "Download photos" : "Download audio")
     : m.todo.length === m.birds ? "Download this deck" : `Download ${m.todo.length} more`;
+}
+/* Birds in the selection whose download was cut short (some or all files, or the lookup, failed twice). */
+function shortFor(deck, mode){
+  const rec = offRecord(), sh = rec.short || { photo:[], audio:[] };
+  const sel = new Set(selectedFor(deck).map(sp => sp.code)), out = { n:0, photo:0, audio:0 };
+  for(const t of wantedTypes(mode)){ out[t] = (sh[t] || []).filter(c => sel.has(c)).length; out.n += out[t]; }
+  return out;
 }
 /* The screen stays on during a download where the phone allows it (a locked screen pauses the app). */
 let wakeLock = null;
@@ -1063,93 +1118,175 @@ async function keepAwake(on){
   }catch(e){ wakeLock = null; }
 }
 document.addEventListener("visibilitychange", () => { if(document.visibilityState === "visible" && offAbort) keepAwake(true); });
+let dlBusy = false, offNote = "";
+/* One file: its own time limit (covering the whole transfer), stopped by Stop too. Returns the response and its body,
+   or null if it failed or stalled. tooBig: skip it unread when the server says it's over the size cap. */
+async function fetchFile(url, type, signal, tooBig){
+  const c = new AbortController(), stop = () => c.abort();
+  signal.addEventListener("abort", stop);
+  const timer = setTimeout(stop, type === "photo" ? 45000 : 120000);
+  try{
+    const r = await fetch(url, { signal:c.signal, cache:"no-store" });
+    if(!r.ok){ c.abort(); return { r }; }
+    if(/text\/html/i.test(r.headers.get("content-type") || "")){ c.abort(); return { r, html:true }; }   /* a challenge or error page, not the file */
+    const len = +r.headers.get("content-length") || 0;
+    if(tooBig && len > OFF_MAX_BYTES[type]){ c.abort(); return { r, big:true }; }
+    return { r, blob: await r.blob() };
+  }catch(e){ return null; }
+  finally{ clearTimeout(timer); signal.removeEventListener("abort", stop); }
+}
+/* a wait that Stop cuts short */
+function nap(ms, signal){ return new Promise(r => { const t = setTimeout(r, ms); signal.addEventListener("abort", () => { clearTimeout(t); r(); }, { once:true }); }); }
+/* Wi-Fi that drops for a moment pauses the download instead of ending it (up to 2 minutes). */
+function waitOnline(signal, ms = 120000){
+  if(online()) return Promise.resolve(true);
+  return new Promise(res => {
+    const done = v => { clearTimeout(t); removeEventListener("online", on); signal.removeEventListener("abort", ab); res(v); };
+    const on = () => done(true), ab = () => done(false), t = setTimeout(() => done(online()), ms);
+    addEventListener("online", on); signal.addEventListener("abort", ab);
+  });
+}
 async function downloadDeck(){
-  readPicker();
-  if(!online()){ $("#offInfo").textContent = "Connect to the internet to download."; return; }
-  const btn = $("#offGet"); btn.disabled = true;
+  if(dlBusy || offAbort) return;
+  dlBusy = true; renderOffline();
+  try{ await downloadRun(); }
+  finally{ dlBusy = false; renderOffline(); }
+  if(S.reloadWhenBack && $("#study").hidden) location.reload();
+}
+async function downloadRun(){
+  readPicker(); offNote = ""; const trip = S.trip;
+  if(!online()){ offNote = "Connect to the internet to download. "; return; }
   let deck;
   try{ deck = await ensureDeck(t => { if(t) $("#offInfo").textContent = t; }); }
-  catch(e){ $("#offInfo").textContent = e.message; btn.disabled = false; return; }
+  catch(e){ offNote = e.message + " "; diag("download: " + e.message); return; }
   try{ if(navigator.storage && navigator.storage.persist) await navigator.storage.persist(); }catch(e){}
   S.deck = deck;
-  const types = wantedTypes(S.mode);
+  $("#offInfo").textContent = "Checking what's already saved…";
   await refreshCachedSet();
   const todo = missingFor(deck, S.mode).todo;
   const cache = await caches.open(MEDIA_CACHE);
-  const rec = offRecord(); const have = { photo:new Set(rec.photo), audio:new Set(rec.audio) };
+  const rec = offRecord(trip); const have = { photo:new Set(rec.photo), audio:new Set(rec.audio) };
+  const short = { photo:new Set((rec.short || {}).photo || []), audio:new Set((rec.short || {}).audio || []) };
   let bytes = rec.bytes || 0, done = 0, full = false;
+  const tally = { lookup:0, files:0, errors:0 }, hosts = new Set(), cut = new Set(); let firstLookupFails = 0;
   offAbort = new AbortController(); const signal = offAbort.signal;
   $("#offBar").hidden = false; $("#offStop").hidden = false; renderOffline();
   const bar = $("#offBar i");
-  const save = () => LS.set(offKey(), { photo:[...have.photo], audio:[...have.audio], bytes, date:Date.now() });
-  /* Files that fail are tried once more at the end. On that second pass a bird counts as done if any of its files
-     arrived (the rest are noted in Diagnostics), so a flaky connection doesn't leave birds "to download" forever. */
+  const save = () => setOffRecord({ photo:[...have.photo], audio:[...have.audio], short:{ photo:[...short.photo], audio:[...short.audio] }, bytes }, trip);
+  const finish = (sp, type, ok) => { have[type].add(sp.code); if(ok) short[type].delete(sp.code); else { short[type].add(sp.code); cut.add(sp.code); } };
+  const what = type => type === "photo" ? "photos" : "recordings";
+  /* A host that refuses every download (no CORS) is reported once: can it be reached at all? */
+  const refused = {}, got = {};   /* per host: requests refused outright, and files that arrived */
+  const blocked = h => (refused[h] || 0) >= 8 && !got[h];
+  const probe = src => { if(!online()) return; const h = new URL(src).host; refused[h] = (refused[h] || 0) + 1; if(hosts.has(h)) return; hosts.add(h);
+    const via = viaRelay(src) !== src ? ` (via the relay, ${new URL(viaRelay(src)).host})` : "";
+    fetch(viaRelay(src), { mode:"no-cors" }).then(() => diag(`download: ${h}${via} is reachable, but a download failed (refused, or the connection dropped)`), () => diag(`download: ${h}${via} unreachable`)); };
+  /* Files or lookups that fail are tried once more at the end. On that second pass a bird is settled either way: done
+     if everything arrived, otherwise marked as cut short (the menu says so and offers Try again), so a flaky connection
+     or a refusing site doesn't leave birds "to download" forever. */
   let queue = todo.slice(), retry = [], lastTry = false, total = todo.length;
   async function worker(){
-    while(queue.length && !signal.aborted && online()){
+    while(queue.length && !signal.aborted){
+      if(!online()){ $("#offInfo").textContent = "Waiting for the connection…"; if(!(await waitOnline(signal))) break; }
       const { sp, types:need } = queue.shift(); const again = [];
       try{
         await getFacts(sp);
         for(const type of need){
+          if(signal.aborted) break;
           /* Candidates in order; audio shortest first. A file over the size cap is skipped while other candidates remain. */
           const want = type === "photo" ? OFF_PHOTOS : OFF_AUDIO;
           const found = await getMedia(sp, type);
+          if(found.incomplete && !found.length){
+            if(!lastTry){ firstLookupFails++; again.push(type); continue; }
+            tally.lookup++; diag(`download: ${sp.name}: couldn't look up ${what(type)}`); finish(sp, type, false); continue;
+          }
           const cands = offlinePick(found, type, want + 4);
           let saved = 0, missed = 0;
           for(let i = 0; i < cands.length && saved < want && !signal.aborted; i++){
             const it = cands[i];
             if(await cache.match(it.src)){ saved++; if(cachedSet) cachedSet.add(it.src); continue; }
-            const r = await fetch(it.src, { signal }).catch(() => null);
-            if(!r || r.status >= 500 || r.status === 429){ missed++; continue; }   /* worth retrying later */
-            if(!r.ok) continue;                                                    /* gone for good (404 etc.) */
-            let blob = await r.blob();
+            if(blocked(new URL(it.src).host)){ missed++; continue; }
+            /* no-store (in fetchFile): iPhones can reuse a copy of the photo fetched for a card, which lacks the
+               permission a download needs */
+            const spare = cands.length - i - 1 >= want - saved;
+            const f = await fetchFile(viaRelay(it.src), type, signal, spare && type === "audio");
+            if(signal.aborted) break;
+            if(!f){ missed++; probe(it.src); continue; }                           /* refused, dropped or stalled */
+            if(f.big) continue;                                                     /* over the size cap, others remain */
+            if(f.html){ missed++; probe(it.src); continue; }
+            if(f.r.status >= 500 || f.r.status === 429){ missed++; continue; }      /* worth retrying */
+            /* gone for good: 404/410, or 403 from photo storage (a moved or deleted photo); a 403 from the relay is a refusal */
+            if(!f.r.ok){ if(f.r.status === 404 || f.r.status === 410 || (f.r.status === 403 && viaRelay(it.src) === it.src)) continue;
+              missed++; probe(it.src); continue; }                                  /* refused (403 etc.): a failure */
+            let blob = f.blob;
             if(type === "photo") blob = await shrinkPhoto(blob);
-            if(blob.size > OFF_MAX_BYTES[type] && cands.length - i - 1 >= want - saved) continue;
-            await cache.put(it.src, new Response(blob, { headers:{ "Content-Type": blob.type || (type === "photo" ? "image/jpeg" : "audio/mpeg") } }));
+            if(blob.size > OFF_MAX_BYTES[type] && spare) continue;
+            try{ await cache.put(it.src, new Response(blob, { headers:{ "Content-Type": blob.type || (type === "photo" ? "image/jpeg" : "audio/mpeg") } })); }
+            catch(e){ if(e && e.name === "QuotaExceededError") throw e; missed++; continue; }
             bytes += blob.size; saved++; if(cachedSet) cachedSet.add(it.src);
+            const h = new URL(it.src).host; got[h] = (got[h] || 0) + 1;
           }
           if(signal.aborted) break;
-          if(found.incomplete){ diag(`download: ${type} lookup for ${sp.name} failed`); if(!lastTry) again.push(type); continue; }
-          if(saved >= want || !missed) have[type].add(sp.code);
+          /* a list that came back only in part is kept once it has been used on the last try, so studying offline finds it */
+          if(found.incomplete && lastTry) await kvSet(`m${MEDIA_VERSION}.${sp.code}|${type}`, found.slice());
+          if(!found.incomplete && (saved >= want || (!missed && (saved > 0 || !cands.length)))) finish(sp, type, true);
           else if(!lastTry) again.push(type);
-          else if(saved > 0){ have[type].add(sp.code); diag(`download: ${sp.name}: ${saved} ${type === "photo" ? "photos" : "recordings"} saved, ${missed} wouldn't download`); }
-          else diag(`download: ${sp.name}: no ${type === "photo" ? "photos" : "recordings"} would download`);
+          else { tally.files++; diag(`download: ${sp.name}: ${saved} ${what(type)} saved, ${missed} failed${found.incomplete ? ", lookup partly failed" : ""}`); finish(sp, type, saved > 0 && !missed); }
         }
-        if(again.length) retry.push({ sp, types:again });
       }catch(e){
         if(e && e.name === "QuotaExceededError"){ full = true; offAbort.abort(); }
-        if(!full && !signal.aborted) diag(`download ${sp.name}: ${e.message}`);
+        else if(!signal.aborted){
+          tally.errors++; diag(`download ${sp.name}: ${e.message}`);
+          if(!lastTry) again.push(...need.filter(t => !have[t].has(sp.code)));
+          else for(const t of need) if(!have[t].has(sp.code)) finish(sp, t, false);
+        }
       }
+      if(again.length) retry.push({ sp, types:[...new Set(again)] });
       done++;
       bar.style.width = (100 * done / total) + "%";
-      $("#offInfo").textContent = `${lastTry ? "Retrying" : "Downloading"} ${done} of ${total} birds · ${fmtMB(bytes)} saved in all`;
+      $("#offInfo").textContent = `${lastTry ? "Trying again: " : "Downloading "}${done} of ${total} birds · ${fmtMB(bytes)} saved in all`;
       if(done % 5 === 0) save();
     }
   }
   keepAwake(true);
   await Promise.all([worker(), worker(), worker()]);
-  if(retry.length && !signal.aborted && online()){
-    save(); await new Promise(r => setTimeout(r, 2000));
+  if(!signal.aborted && queue.length){ retry = retry.concat(queue); queue = []; }
+  if(retry.length && !signal.aborted && await waitOnline(signal)){
+    save();
+    /* after refused lookups, give the sites time to lift the limit */
+    $("#offInfo").textContent = `Pausing before trying ${retry.length} bird${retry.length === 1 ? "" : "s"} again…`;
+    await nap(firstLookupFails ? 20000 : 2000, signal);
+    for(const h in refused) refused[h] = 0;
     queue = retry; retry = []; lastTry = true; total = queue.length; done = 0; bar.style.width = "0";
-    await Promise.all([worker(), worker(), worker()]);
+    if(!signal.aborted && online()) await Promise.all([worker(), worker(), worker()]);
   }
   keepAwake(false);
   save();
-  const stopped = signal.aborted, lost = !stopped && queue.length > 0;
+  const stopped = signal.aborted && !full, lost = !signal.aborted && (queue.length > 0 || (!lastTry && retry.length > 0));
+  const refusing = Object.keys(refused).filter(blocked);
+  if(refusing.length) diag(`download: ${refusing.join(", ")} refused every download this time`);
+  LS.set("bf.refused", refusing);
+  diag(`download ${stopped ? "stopped" : lost ? "lost connection" : "finished"}: ${todo.length} birds tried, ${cut.size} cut short (lookups failed ${tally.lookup}, files failed ${tally.files}, errors ${tally.errors}); ${fmtMB(bytes)} saved in all`);
   offAbort = null; $("#offBar").hidden = true; $("#offStop").hidden = true; bar.style.width = "0";
   renderDeckInfo(); renderOffline();
-  if(full) $("#offInfo").prepend("This phone has no more room for downloads; what finished is saved. ");
-  else if(stopped) $("#offInfo").prepend("Stopped; what finished is saved. ");
-  else if(lost) $("#offInfo").prepend("The connection was lost; what finished is saved. ");
-  if(S.reloadWhenBack && $("#study").hidden) location.reload();
+  offNote = full ? "This phone has no more room for downloads; what finished is saved. "
+    : stopped ? "Stopped; what finished is saved. " : lost ? "The connection was lost; what finished is saved. " : "";
+  renderOffline();
 }
 $("#offGet").addEventListener("click", () => downloadDeck());
 $("#offStop").addEventListener("click", () => { if(offAbort) offAbort.abort(); });
+/* Try again: birds that were cut short go back on the list to download */
+$("#offRetry").addEventListener("click", () => {
+  const rec = offRecord(), sh = rec.short || { photo:[], audio:[] };
+  for(const t of ["photo","audio"]){ const drop = new Set(sh[t] || []); rec[t] = rec[t].filter(c => !drop.has(c)); }
+  rec.short = { photo:[], audio:[] }; setOffRecord(rec);
+  downloadDeck();
+});
 $("#offDel").addEventListener("click", async () => {
   if(canCache) await caches.delete(MEDIA_CACHE);
   cachedSet = new Set();
-  for(const t of Object.keys(TRIPS)){ LS.del(offKey(t)); LS.del("bf.off2." + t); }
-  renderOffline();
+  for(const t of Object.keys(TRIPS)){ LS.del(offKey(t)); LS.del("bf.off2." + t); delete offMem[t]; await kvSet("off." + t, null); }
+  offNote = ""; renderOffline();
 });
 addEventListener("online", () => { $("#offPill").hidden = true; renderOffline(); });
 addEventListener("offline", () => { $("#offPill").hidden = false; renderOffline(); });
@@ -1703,7 +1840,7 @@ document.addEventListener("keydown", e => {
     let reloaded = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if(!hadController || reloaded) return; reloaded = true;
-      if($("#study").hidden && !offAbort && !$("#start").disabled && !$("#offGet").disabled) location.reload(); else S.reloadWhenBack = true;
+      if($("#study").hidden && !offAbort && !dlBusy && !$("#start").disabled) location.reload(); else S.reloadWhenBack = true;
     });
   }
   /* Phones keep home-screen apps open for days: check for a new version whenever the app comes back to the screen. */
