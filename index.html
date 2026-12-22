@@ -248,13 +248,13 @@ button.gold svg{width:18px;height:18px;flex:none}
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
         <p class="hint">The bird list comes from eBird reports for your trip dates across past years. Photos are iNaturalist featured photos and favorited research-grade photos at least 1000 px wide, without egg, nest or dead-bird photos. Audio is xeno-canto recordings graded A (B only where A is scarce), 3 seconds to 3 minutes, with at most one other bird in the background.</p>
         <p class="hint"><b>Clues.</b> How often: Common, reported on 25% or more of days in the area you picked; Uncommon, 10–25%; Rare, under 10%. The deck settings use the same words: each includes every bird down to that level. Habitat and where seen: from the bird's family and its Wikipedia article; they're automatic and can be off for some birds.</p>
-        <p class="hint"><b>Levels.</b> Every bird starts as <b>Familiar</b>, answered by picking from four names that look unlike it. After 2 right in a row, the wrong answers become similar birds (same family where possible). <b>Recognized</b>: 5 right in a row among similar birds, spread over at least 2 days. Recognized birds are then asked by recall: you name the bird yourself, tap Reveal, and mark Got it or Missed it. <b>Known</b> (learned): 5 recalls right in a row over at least 2 days. A miss drops a bird one level. Until a bird is Known it comes back within a few cards and then daily; Known birds come back after 1, 3, 7 and 14 days.</p>
-        <p class="hint"><b>Drills.</b> When every Common bird in an area is Known, gold Drills unlock for that area; the icon upgrades when every Uncommon bird, and then every Rare bird, is Known too. Drills go through all your Known birds there in random order, by recall. A miss is a strike; 3 strikes and the bird drops back to Recognized.</p>
+        <p class="hint"><b>Levels.</b> Every bird starts as <b>Familiar</b>, answered by picking from four names that look unlike it. After 2 right in a row, the wrong answers become similar birds (same family where possible). <b>Recognized</b>: 2 right in a row among similar birds. Recognized birds are then asked by recall: you name the bird yourself, tap Reveal, and mark Got it or Missed it. <b>Known</b> (learned): 5 recalls right in a row over at least 2 days. A missed recall restarts that count: a Known bird drops to Recognized, and a Recognized bird drops to Familiar if you miss it twice in a row. Juvenile photos appear once a bird is Recognized. New birds come in order of how often they're reported in the area that has them most. Until a bird is Known it comes back within a few cards and then daily; Known birds come back after 1, 3, 7 and 14 days.</p>
+        <p class="hint"><b>Drills.</b> Gold Drills open for an area once 10 birds there are Known. The button earns a badge when every Common bird there is Known, and better ones for every Uncommon and every Rare bird. Drills go through all your Known birds there in random order, by recall. A miss is a strike; 3 strikes and the bird drops back to Recognized.</p>
         <p class="hint">On a phone, add this page to your home screen and use it from there; the home-screen app keeps its own downloads and progress.</p>
         <p class="hint"><button class="link" id="forget">Lock this device</button> (removes the saved keys; you'll need the password again).</p>
       </div>
     </details>
-    <details id="diag"><summary>Diagnostics</summary><pre id="diagText">App v24, Dec 20</pre></details>
+    <details id="diag"><summary>Diagnostics</summary><pre id="diagText">App v25, Dec 21</pre></details>
   </section>
 
   <!-- Study: one screen -->
@@ -440,7 +440,7 @@ const FIXED_HABITAT = new Set(["Kingfishers","Ducks, Geese, and Waterfowl","Greb
 const S = { trip:"tt", area:"all", mode:"mixed", style:"choice", tier:0.1, deck:null, species:[], srs:{}, cur:null, mediaCache:new Map(), noMedia:new Set(), session:{seen:0,got:0}, log:[], keys:null, last:[] };
 
 /* Shown first in Diagnostics, so it's clear which version is running; bumped with the service worker's version. */
-const BUILD = "v24, Dec 20";
+const BUILD = "v25, Dec 21";
 function diag(line){ S.log.push(line); if(S.log.length > 120) S.log.shift(); $("#diagText").textContent = "App " + BUILD + "\n" + S.log.join("\n"); }
 function setStatus(t, bad){ const el = $("#status"); el.textContent = t; el.className = "status" + (bad ? " err" : ""); }
 const ebirdKey = () => (S.keys && S.keys.ebird) || "";
@@ -747,13 +747,14 @@ async function getPhotos(sp){
     obs("&term_id=9&term_value_id=11"), obs("&term_id=9&term_value_id=10"), obs("&term_id=1&term_value_id=8"), obs("")
   ]);
   for(const tp of (taxon && taxon.results[0] && taxon.results[0].taxon_photos) || []) add(tp.photo, `https://www.inaturalist.org/photos/${tp.photo.id}`, "featured");
+  const young = ob => (ob.annotations || []).some(a => a.controlled_value_id === 8);
   for(const [cat, list] of [["male", male], ["female", female], ["juvenile", juv]]){
     let n = 0;
-    for(const ob of list){ if(n >= 5) break; if(liveBird(ob) && add(ob.photos && ob.photos[0], `https://www.inaturalist.org/observations/${ob.id}`, cat)) n++; }
+    for(const ob of list){ if(n >= 5) break; if(cat !== "juvenile" && young(ob)) continue; if(liveBird(ob) && add(ob.photos && ob.photos[0], `https://www.inaturalist.org/observations/${ob.id}`, cat)) n++; }
   }
-  for(const ob of faved){ if((ob.faves_count || 0) >= 1 && liveBird(ob)) add(ob.photos && ob.photos[0], `https://www.inaturalist.org/observations/${ob.id}`, "faved"); }
+  for(const ob of faved){ if((ob.faves_count || 0) >= 1 && liveBird(ob)) add(ob.photos && ob.photos[0], `https://www.inaturalist.org/observations/${ob.id}`, young(ob) ? "juvenile" : "faved"); }
   /* little-photographed birds: top up with other research-grade photos (still large, live birds) so there's variety */
-  for(const ob of faved){ if(out.length >= 12) break; if((ob.faves_count || 0) < 1 && liveBird(ob)) add(ob.photos && ob.photos[0], `https://www.inaturalist.org/observations/${ob.id}`, "other"); }
+  for(const ob of faved){ if(out.length >= 12) break; if((ob.faves_count || 0) < 1 && liveBird(ob)) add(ob.photos && ob.photos[0], `https://www.inaturalist.org/observations/${ob.id}`, young(ob) ? "juvenile" : "other"); }
   const list = out.slice(0, 40);
   if(failed) list.incomplete = true;   /* some part failed: use what came back, but don't keep it as the bird's list */
   return list;
@@ -932,6 +933,12 @@ async function getFacts(sp){
 /* ---------- Clues ---------- */
 function pct(sp, area){ const t = S.deck.totals[area] || 0; return t ? 100 * (sp.d[area] || 0) / t : 0; }
 /* Same cutoffs as the deck settings: Common 25%+, Uncommon 10–25%, Rare under 10% of days. */
+/* How often a bird is reported in the chosen area; for "All", in whichever single area reports it most, so one area's
+   specialties aren't queued behind birds that are merely everywhere. Orders new birds. */
+function bestShare(sp){
+  const inTrip = S.area === "all" ? TRIPS[S.trip].areas.filter(a => a.id !== "all") : [];
+  return inTrip.length ? Math.max(...inTrip.map(a => pct(sp, a.id))) : pct(sp, S.area);
+}
 function freqClue(sp){ const p = pct(sp, S.area); return p >= 25 ? "Common" : p >= 10 ? "Uncommon" : "Rare"; }
 function earliest(text, words){
   /* earliest mention wins; at the same spot the longer phrase wins ("forest edge" → edge) */
@@ -984,18 +991,19 @@ async function cachedURL(src){
 const XC_RELAY = "https://bird-relay.isaacahuvia.workers.dev";
 function viaRelay(src){ const m = XC_RELAY && src.match(/^https:\/\/xeno-canto\.org\/(\d{1,9})\/download/); return m ? `${XC_RELAY.replace(/\/$/, "")}/xc/${m[1]}` : src; }
 const storable = it => /inaturalist-open-data\.s3\.amazonaws\.com|xeno-canto\.org/.test(it.src);
-const OFF_PHOTOS = 15, OFF_AUDIO = 5;
+const OFF_PHOTOS = 18, OFF_AUDIO = 5, OFF_FEATURED = 3;
 const OFF_MAX_BYTES = { photo:1.5e6, audio:2.5e6 };
-const PER_BIRD = { photo:1.5e6, audio:4e6 };
+const PER_BIRD = { photo:1.8e6, audio:4e6 };
 let offAbort = null;
 
-/* Photos to save offline, in order: up to 5 each male, female and juvenile, then featured and other favorited photos.
+/* Photos to save offline, in order: 3 featured (typical adults, usually), up to 5 each male, female and juvenile, then
+   the other featured and favorited photos.
    Recordings: shortest first. */
 function offlinePick(items, type, n){
   const st = items.filter(storable);
   if(type === "audio") return st.slice().sort((a, b) => (a.secs || 99) - (b.secs || 99)).slice(0, n);
   const by = c => st.filter(it => it.cat === c);
-  const first = [...by("male").slice(0, 5), ...by("female").slice(0, 5), ...by("juvenile").slice(0, 5)];
+  const first = [...by("featured").slice(0, OFF_FEATURED), ...by("male").slice(0, 5), ...by("female").slice(0, 5), ...by("juvenile").slice(0, 5)];
   const rest = st.filter(it => !first.includes(it));
   return [...first, ...rest].slice(0, n);
 }
@@ -1047,16 +1055,25 @@ function hasType(sp, type, have){
   const st = list.filter(it => storable(it) && !hidden.has(it.src));
   if(!st.length) return true;                       /* nothing of this kind can be stored */
   const n = st.filter(it => cachedSet.has(it.src)).length;
-  return n > 0 && n >= Math.min(type === "photo" ? OFF_PHOTOS : OFF_AUDIO, st.length);
+  return n > 0 && n >= Math.min(type === "photo" ? 15 : OFF_AUDIO, st.length);
+}
+/* Decks downloaded before featured photos were part of a download: how many this bird still lacks. */
+function featuredToAdd(sp){
+  const list = cachedSet && kvMem.get(`m${MEDIA_VERSION}.${sp.code}|photo`); if(!Array.isArray(list)) return 0;
+  const hidden = hiddenMedia();
+  return list.filter(it => it.cat === "featured" && storable(it)).slice(0, OFF_FEATURED).filter(it => !hidden.has(it.src) && !cachedSet.has(it.src)).length;
 }
 /* Birds in the current selection still missing something, and which types each one needs. */
 function missingFor(deck, mode){
   const rec = offRecord(); const have = { photo:new Set(rec.photo), audio:new Set(rec.audio) };
-  const birds = selectedFor(deck);
-  const out = { birds:birds.length, photo:0, audio:0, todo:[] };
+  const birds = selectedFor(deck), feat = new Set(rec.feat || []);
+  const out = { birds:birds.length, photo:0, audio:0, extra:0, extraFiles:0, todo:[] };   /* extra: birds that only lack featured photos */
   for(const sp of birds){
     const types = wantedTypes(mode).filter(t => !hasType(sp, t, have));
     for(const t of types) out[t]++;
+    if(wantedTypes(mode).includes("photo") && !types.includes("photo") && !feat.has(sp.code)){
+      const n = featuredToAdd(sp); if(n){ types.unshift("photo"); out.extra++; out.extraFiles += n; }
+    }
     if(types.length) out.todo.push({ sp, types });
   }
   return out;
@@ -1092,11 +1109,15 @@ function renderOffline(){
     }
     btn.hidden = true; return;
   }
-  const est = wantedTypes(mode).reduce((n, t) => n + m[t] * PER_BIRD[t], 0);
+  if(m.extra && !m.photo && !m.audio){
+    info.textContent = offNote + `New: a few more typical photos for ${m.extra} bird${m.extra === 1 ? "" : "s"}, about ${fmtMB(m.extraFiles * 1.5e5)}. Everything already saved stays.` + savedTxt;
+    btn.hidden = false; btn.disabled = !online(); btn.textContent = "Add photos"; return;
+  }
+  const est = wantedTypes(mode).reduce((n, t) => n + m[t] * PER_BIRD[t], 0) + m.extraFiles * 1.5e5;
   const parts = wantedTypes(mode).filter(t => m[t]).map(t => `${t === "photo" ? "photos" : "audio"} for ${m[t]} bird${m[t] === 1 ? "" : "s"}`);
   const already = wantedTypes(mode).filter(t => !m[t]).map(t => t === "photo" ? "Photos" : "Audio");
   info.textContent = offNote + (m.todo.length === m.birds && !already.length ? `This deck: ${m.birds} birds, about ${fmtMB(est)}. Use Wi-Fi.`
-    : `Still to download: ${parts.join(" and ")}, about ${fmtMB(est)}.` + (already.length ? ` ${already.join(" and ")} already saved.` : "")) + savedTxt;
+    : `Still to download: ${parts.join(" and ")}, about ${fmtMB(est)}.` + (already.length ? ` ${already.join(" and ")} already saved${m.extra ? ", plus a few more typical photos to add" : ""}.` : "")) + savedTxt;
   btn.hidden = false; btn.disabled = !online();
   const need = wantedTypes(mode).filter(t => m[t]);
   btn.textContent = need.length === 1 && already.length ? (need[0] === "photo" ? "Download photos" : "Download audio")
@@ -1172,8 +1193,9 @@ async function downloadRun(){
   offAbort = new AbortController(); const signal = offAbort.signal;
   $("#offBar").hidden = false; $("#offStop").hidden = false; renderOffline();
   const bar = $("#offBar i");
-  const save = () => setOffRecord({ photo:[...have.photo], audio:[...have.audio], short:{ photo:[...short.photo], audio:[...short.audio] }, bytes }, trip);
-  const finish = (sp, type, ok) => { have[type].add(sp.code); if(ok) short[type].delete(sp.code); else { short[type].add(sp.code); cut.add(sp.code); } };
+  const save = () => setOffRecord({ photo:[...have.photo], audio:[...have.audio], short:{ photo:[...short.photo], audio:[...short.audio] }, feat:[...feat], bytes }, trip);
+  const feat = new Set(rec.feat || []);
+  const finish = (sp, type, ok) => { have[type].add(sp.code); if(type === "photo") feat.add(sp.code); if(ok) short[type].delete(sp.code); else { short[type].add(sp.code); cut.add(sp.code); } };
   const what = type => type === "photo" ? "photos" : "recordings";
   /* A host that refuses every download (no CORS) is reported once: can it be reached at all? */
   const refused = {}, got = {};   /* per host: requests refused outright, and files that arrived */
@@ -1296,9 +1318,10 @@ addEventListener("offline", () => { $("#offPill").hidden = false; renderOffline(
    box 3+ are measured in days (1, 3, 7, 14). Until a bird is Known its box is capped at 3, so it keeps coming back
    daily, and each new stage starts again at box 0.
    Levels (tier): 0 Familiar, 1 Recognized, 2 Known. Stage within Familiar: "easy" multiple choice (unlike birds as
-   wrong answers) until 2 right in a row, then "hard" (similar birds). Recognized: 5 hard right in a row over 2+ days.
-   Known: 5 recalls right in a row over 2+ days. A miss drops one level (or one stage). */
-const EASY_TO_HARD = 2, STREAK = 5, STREAK_DAYS = 2, STRIKES = 3;
+   wrong answers) until 2 right in a row, then "hard" (similar birds). Recognized: 2 hard right in a row, any day.
+   Known: 5 recalls right in a row over 2+ days. A missed recall restarts the count; a Recognized bird drops to
+   Familiar only on a second miss in a row, a Known bird drops to Recognized on the first. */
+const EASY_TO_HARD = 2, HARD_TO_RECALL = 2, STREAK = 5, STREAK_DAYS = 2, STRIKES = 3;
 const dayKey = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth()+1}-${d.getDate()}`; };
 const fresh = () => ({ n:0, days:[] });
 /* Progress saved before levels existed: birds that were "learned" become Recognized; recall is still to prove. */
@@ -1322,10 +1345,12 @@ function cardFormat(sp){
 const GAP_CARDS = [4, 8, 20];
 const DAYS = { 3:1, 4:3, 5:7, 6:14 };
 const MAX_LEARNING = 15;
-/* Share of cards that bring back a bird you've already got going (Familiar or Recognized, waiting for tomorrow) for
-   an extra look, so a sitting shows more birds. Known birds keep their own spacing and aren't used. */
-const REFRESH_SHARE = 0.25;
+/* Share of cards that bring back a bird you've already got going (Familiar or Recognized, not due yet) for an extra
+   look. Only birds last seen in an earlier sitting; Known birds keep their own spacing and aren't used. */
+const REFRESH_SHARE = 0.25, REFRESH_REST = 12 * 3600e3;
 const DAY = 864e5;
+/* When a waiting bird was last answered (records from before this was saved: worked out from when it's due). */
+const lastSeen = s => s.at || s.due - (DAYS[s.box] || 14) * DAY + 2*3600e3;
 function counter(){ return LS.get("bf.counter."+S.trip, 0); }
 function bump(){ const c = counter() + 1; LS.set("bf.counter."+S.trip, c); return c; }
 const st = sp => S.srs[sp.code];
@@ -1336,7 +1361,7 @@ function pickNext(){
   const usable = pool.length ? pool : S.species.filter(sp => !S.noMedia.has(sp.code));
   if(!usable.length) return null;
   const learning = usable.filter(sp => st(sp) && st(sp).box <= 2);
-  const waiting = usable.filter(sp => st(sp) && st(sp).box >= 3 && st(sp).tier < 2 && now < st(sp).due);
+  const waiting = usable.filter(sp => st(sp) && st(sp).box >= 3 && st(sp).tier < 2 && now < st(sp).due && now - lastSeen(st(sp)) >= REFRESH_REST);
   if(waiting.length && Math.random() < REFRESH_SHARE){
     const recent = new Set(S.last);
     const pool = waiting.filter(sp => !recent.has(sp.code));
@@ -1349,7 +1374,7 @@ function pickNext(){
   const fresh = usable.filter(sp => !st(sp));
   const inLearning = S.species.filter(sp => st(sp) && st(sp).box <= 2 && !S.noMedia.has(sp.code)).length;
   if(fresh.length && inLearning < MAX_LEARNING){
-    const area = S.area; fresh.sort((a, b) => (b.d[area] || 0) - (a.d[area] || 0));
+    fresh.sort((a, b) => bestShare(b) - bestShare(a));
     return fresh[Math.floor(Math.random() * Math.min(4, fresh.length))];
   }
   if(learning.length) return learning.sort((a, b) => st(a).gapAt - st(b).gapAt)[0];
@@ -1360,20 +1385,21 @@ function pickNext(){
 function record(sp, got, kind){
   const n = bump(), now = Date.now();
   const s = migrate(S.srs[sp.code] || { box:0, due:0, gapAt:0, lapses:0, seen:0 });
-  s.seen++; s.missed = !got;
+  s.seen++; s.missed = !got; s.at = now;
   let note = "", restart = false;
   if(kind === "easy"){
     if(got){ s.easy = (s.easy || 0) + 1; if(s.easy >= EASY_TO_HARD && s.phase !== "hard"){ s.phase = "hard"; s.hard = fresh(); restart = true; } }
     else { s.easy = 0; }
   }else if(kind === "hard"){
-    if(got){ if(streakUp(s.hard) && s.tier < 1){ s.tier = 1; s.rec = fresh(); restart = true; note = "Now Recognized"; } }
+    if(got){ s.hard.n++; if(s.hard.n >= HARD_TO_RECALL && s.tier < 1){ s.tier = 1; s.rec = fresh(); s.slip = 0; restart = true; note = "Now Recognized"; } }
     else { s.hard = fresh(); s.phase = "easy"; s.easy = 0; }
   }else if(kind === "recall"){
-    if(got){ if(streakUp(s.rec) && s.tier < 2){ s.tier = 2; s.strikes = 0; note = "Now Known"; } }
+    if(got){ s.slip = 0; if(streakUp(s.rec) && s.tier < 2){ s.tier = 2; s.strikes = 0; note = "Now Known"; } }
     else {
       s.rec = fresh();
-      if(s.tier === 2){ s.tier = 1; note = "Back to Recognized"; }
-      else if(s.tier === 1){ s.tier = 0; s.phase = "hard"; s.hard = fresh(); note = "Back to Familiar"; }
+      if(s.tier === 2){ s.tier = 1; s.slip = 0; note = "Back to Recognized"; }
+      else if(s.tier === 1 && !s.slip){ s.slip = 1; }
+      else if(s.tier === 1){ s.slip = 0; s.tier = 0; s.phase = "hard"; s.hard = fresh(); note = "Back to Familiar"; }
       else { s.phase = "easy"; s.easy = 0; }
     }
   }
@@ -1533,7 +1559,10 @@ async function nextCard(){
 function renderStage(){
   const { sp, type, items } = S.cur; const stage = $("#stage");
   const searchLink = type === "photo" ? { href:`https://www.inaturalist.org/taxa/search?q=${encodeURIComponent(sp.sci)}`, text:"Look it up on iNaturalist" } : { href:`https://xeno-canto.org/explore?query=${encodeURIComponent(sp.sci)}`, text:"Look it up on xeno-canto" };
-  const card = S.cur, order = freshestFirst(items);
+  const card = S.cur;
+  /* juvenile photos wait until a bird is Recognized; before that they're used only if nothing else will load */
+  const held = type === "photo" && !S.drill && tierOf(sp) < 1 ? items.filter(it => it.cat === "juvenile") : [];
+  const order = [...freshestFirst(items.filter(it => !held.includes(it))), ...freshestFirst(held)];
   const next = async () => {
     if(S.cur !== card) return;
     const it = order.shift();
@@ -1677,10 +1706,10 @@ function renderStats(){
 }
 
 /* ---------- Drills ----------
-   Unlock per area: level 1 when every Common bird there is Known, 2 when every Uncommon bird is, 3 when every Rare bird
-   (every bird down to 3%) is. Drills always cover every Known bird in the area (any frequency, any family), shuffled, by
+   Open per area at 10 Known birds there, and stay open (while any are Known). The icon is a badge: 1 when every Common
+   bird there is Known, 2 when every Uncommon bird is, 3 when every Rare bird (every bird down to 3%) is. Drills always cover every Known bird in the area (any frequency, any family), shuffled, by
    recall. A miss is a strike; on the third the bird drops to Recognized and returns to normal review. */
-const DRILL_TIERS = [0.25, 0.10, 0.03];
+const DRILL_TIERS = [0.25, 0.10, 0.03], DRILL_MIN = 10;
 const DRILL_ICONS = [
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 4C11 4 6 9 5 19"/><path d="M5 19l-2 2"/><path d="M8 13h6M10 9h6"/><path d="M20 4c0 8-5 13-12 13"/></svg>',
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 7h.01"/><path d="M3.4 18H12a8 8 0 0 0 8-8V7a4 4 0 0 0-7.3-2.3L2 20"/><path d="M20 7l2 .5-2 .5"/><path d="M10 18v3M14 17.5V21"/></svg>',
@@ -1696,9 +1725,17 @@ function knownIn(deck, area, srs){ return deck.species.filter(sp => (sp.d[area] 
 function renderDrillButton(){
   const btn = $("#btnDrills"), deck = cachedDeck();
   if(!deck){ btn.hidden = true; return; }
-  const level = drillLevel(deck, $("#area").value, loadSrs());
-  btn.hidden = !level;
-  if(level){ $("#drillIcon").innerHTML = DRILL_ICONS[level - 1]; btn.title = `Unlocked: every ${DRILL_NAMES[level - 1]} bird here is Known`; }
+  const area = $("#area").value, srs = loadSrs(), level = drillLevel(deck, area, srs);
+  btn.hidden = !drillsOpen(deck, area, srs, level);
+  $("#drillIcon").innerHTML = level ? DRILL_ICONS[level - 1] : ""; $("#drillIcon").hidden = !level;
+  btn.title = level ? `Every ${DRILL_NAMES[level - 1]} bird here is Known` : "Recall practice with your Known birds here";
+}
+function drillsOpen(deck, area, srs, level = drillLevel(deck, area, srs)){
+  const known = knownIn(deck, area, srs).length, opened = LS.get("bf.drills." + S.trip, []);
+  if(!known) return false;
+  if(opened.includes(area)) return true;
+  if(!level && known < DRILL_MIN) return false;
+  LS.set("bf.drills." + S.trip, [...opened, area]); return true;
 }
 function pickDrill(){
   const usable = S.species.filter(sp => !S.noMedia.has(sp.code) && tierOf(sp) === 2);
@@ -1714,7 +1751,7 @@ function drillGrade(got){
   s.strikes = (s.strikes || 0) + 1; S.drillStrikes = (S.drillStrikes || 0) + 1;
   let line;
   if(s.strikes >= STRIKES){
-    s.tier = 1; s.strikes = 0; s.rec = fresh(); s.box = 0; s.gapAt = counter() + GAP_CARDS[0]; s.due = 0; s.missed = true;
+    s.tier = 1; s.strikes = 0; s.slip = 0; s.rec = fresh(); s.box = 0; s.gapAt = counter() + GAP_CARDS[0]; s.due = 0; s.missed = true;
     S.species = S.species.filter(x => x.code !== sp.code);
     line = "Strike 3 · out of Known";
   }else line = `Strike ${s.strikes} of ${STRIKES}`;
@@ -1770,13 +1807,15 @@ function renderReport(){
   const legend = el("div", "legend");
   for(const [k, label] of MASTERY){ const s = el("span"); s.append(el("i", "c-" + k), label); legend.append(s); }
   body.append(freq, legend);
-  /* progress toward each drills level in this area (counts all families, regardless of the Include setting) */
+  /* drills and their badges in this area (counts all families, regardless of the Include setting) */
   const dr = el("div", "rc-drills");
+  const kn = knownIn(deck, area, srs).length, open = drillsOpen(deck, area, srs), top = el("div");
+  top.append(open ? "Drills open" : `Drills open at ${DRILL_MIN} Known birds`, el("em", null, open ? `${kn} Known` : `${kn}/${DRILL_MIN}`)); dr.append(top);
   DRILL_TIERS.forEach((t, i) => {
     const list = deckSpecies(deck, area, t), k = list.filter(sp => tierOf(sp, srs) === 2).length;
     const row = el("div", k === list.length && list.length ? "" : "locked");
     const ic = el("span"); ic.innerHTML = DRILL_ICONS[i];
-    row.append(ic, `${DRILL_NAMES[i]} drills`, el("em", null, `${k}/${list.length} Known`));
+    row.append(ic, `${DRILL_NAMES[i]} badge`, el("em", null, `${k}/${list.length} Known`));
     dr.append(row);
   });
   body.append(dr);
